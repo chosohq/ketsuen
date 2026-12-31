@@ -1,0 +1,58 @@
+# Verification
+
+Run `bash scripts/check`. For the finite models alone:
+
+```sh
+blood pkg fetch
+BLOOD_NO_VERDICT_CACHE=1 blood --frozen test --engine native -k 'proof:' --show-output
+```
+
+## Rule inventory
+
+Each row maps to one variant in [rules_tests.blood](../rules_tests.blood).
+`verify.spec` explores a separate graph per rule. The root offers every input
+case as an action. A terminal state records the case ID and actual decision;
+the invariant compares it with an independent table of accepted case IDs.
+An exact `Proved` verdict, exhausted graph, expected state and edge counts,
+positive and negative witnesses, and rejection of an inverted decision are
+required for **each** rule. Test counts do not contribute to the numerator.
+
+| ID | Production decision | Input space | States | Edges |
+| --- | --- | --- | ---: | ---: |
+| K01 | [Managed checkout](../add.blood) | All combinations of clone availability, include file, supported Git and redirected environment | 17 | 16 |
+| K02 | [Seed eligibility](../seed.blood) | All combinations of ordinary file, matching index entry and safe path | 9 | 8 |
+| K03 | [Blob verification](../seed.blood) | Equal and different strings at 0, 39, 40, 64 and 65 bytes; only complete matching Git IDs qualify | 11 | 10 |
+| K04 | [Include publication](../include.blood) | All combinations of ignored, selected, tracked, occupied and preview | 33 | 32 |
+| K05 | [Relative names](../paths.blood) | 16 representative names including traversal, Git metadata, Windows separators and UTF-8 | 17 | 16 |
+| K06 | [Argument routing](../options.blood) | 12 representative option vectors, including explicit checkout exclusions and unknown flags | 13 | 12 |
+
+The six graphs cover **100 states and 94 edges**. They prove the stated
+decisions over these finite domains, not all possible strings, filesystems,
+Git versions, interruptions or interactions with other processes. K03 assumes
+Git supplies its actual hexadecimal object IDs. The policy does not implement
+or verify Git's hashing algorithms.
+
+## Native behavior
+
+[The integration runner](../tools/main.blood) creates temporary SHA-1 and
+SHA-256 repositories with isolated Git configuration. It runs the built CLI
+as a child process, compares porcelain output and errors with Git, writes
+through open descriptors to test isolation, and checks includes before a
+relative `post-checkout` hook. It also exercises old revisions, CRLF
+conversion, dirty files, Unicode paths, locks, dry-run, retry and refusal to
+follow a symlink on Unix. A failing hook must leave the checkout intact.
+
+On macOS the gate requires clone success. On Linux CI runs a second pass on
+a reflink-enabled loop-mounted XFS volume and requires `filefrag` to report
+shared extents. To run that pass locally on an existing volume:
+
+```sh
+cd tools
+KETSUEN_TEST_DIR=/absolute/path/on/xfs blood run -- --require-clone
+```
+
+Windows CI exercises the native executable and ordinary copies. A successful
+NTFS run is **not** evidence of block sharing on ReFS. Use `doctor --json`
+on the actual destination and check the `clone` field. A probe confirms a
+successful OS call and independent writes on one test file, not that every
+file will qualify.

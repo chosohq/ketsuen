@@ -1,0 +1,39 @@
+namespace ketsuen.tools
+
+priv fn measure(repo: Fixture, program: str) -> u64
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args: Vec<str> = []
+    if program == "git" { args.push("worktree") }
+    args.append_move(["add", "-q", "--detach", "../bench"])
+    let start = std.perf.now_ns()
+    let _ = success(invoke(repo, repo.source, program, move args)?)?
+    let elapsed = std.perf.now_ns() - start
+    let status = git(repo, "${repo.base}/bench", ["status", "--porcelain"])?
+    require(status.is_empty(), "benchmark checkout is not clean")?
+    let _ = git(repo, repo.source, ["worktree", "remove", "../bench"])?
+    elapsed / 1000
+}
+
+priv fn benchmark(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let block = std.text.repeat("0123456789abcdef", 262144)
+    for i in 0..32 { std.sys.write_text("${repo.source}/large-$i", block)? }
+    for i in 0..256 { std.sys.write_text("${repo.source}/small-$i", "file $i\n")? }
+    commit(repo, "128 MiB plus 256 small files")?
+    let diagnosis = cli(repo, ["doctor", "--json"])?
+    std.sys.Stdio.write_out(diagnosis.stdout)?
+    let programs: Vec<str> = ["git", repo.cli.clone()]
+    if std.sys.which("git-coworktree", .BinaryOnly) is .Some(path) { programs.push(move path) }
+    let samples = Vec.filled<Vec<u64>>(programs.len(), [])
+    for round in 0..8 {
+        for offset in 0..programs.len() {
+            let i = (round + offset) % programs.len()
+            let elapsed = measure(repo, programs[i])?
+            if round > 0 { samples[i].push(elapsed) }
+        }
+    }
+    for i in 0..programs.len() {
+        samples[i].sort()
+        std.sys.Stdio.write_out("${programs[i]}: median ${samples[i][3]} μs; samples ${std.json.encode(samples[i])}\n")?
+    }
+}

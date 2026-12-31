@@ -1,0 +1,146 @@
+namespace ketsuen
+
+@derive(Copy, std.Eq)
+priv enum Rule {
+    Route,
+    Seed,
+    Verify,
+    Include,
+    Path,
+    Options,
+}
+
+priv const RULES: [Rule; 6] = [.Route, .Seed, .Verify, .Include, .Path, .Options]
+
+priv fn Rule.id(rule: Rule) -> str {
+    match rule {
+        .Route => "K01",
+        .Seed => "K02",
+        .Verify => "K03",
+        .Include => "K04",
+        .Path => "K05",
+        .Options => "K06",
+    }
+}
+
+priv fn Rule.cases(rule: Rule) -> u64 {
+    match rule {
+        .Route => 16,
+        .Seed => 8,
+        .Verify => 10,
+        .Include => 32,
+        .Path => 16,
+        .Options => 12,
+    }
+}
+
+priv fn Rule.expected(rule: Rule, n: u64) -> bool {
+    match rule {
+        .Route => n == 5 || n == 6 || n == 7,
+        .Seed => n == 7,
+        .Verify => n == 0 || n == 2,
+        .Include => n == 3,
+        .Path => n < 4,
+        .Options => n < 4,
+    }
+}
+
+priv fn Rule.observe(rule: Rule, n: u64) -> bool {
+    match rule {
+        .Route => managed(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0),
+        .Seed => can_seed(n & 1 != 0, n & 2 != 0, n & 4 != 0),
+        .Verify => {
+            let sizes = [40u64, 64u64, 0u64, 39u64, 65u64]
+            let oid = std.text.repeat("a", sizes[n / 2])
+            let got = if n % 2 == 0 { "a" } else { "b" }
+            verified(std.text.repeat(got, oid.len()), oid)
+        },
+        .Include => placement(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0, n & 16 != 0) == .Write,
+        .Path => {
+            let paths = [
+                "a", ".env", "lib/a b", "foo/日本語", "", "../x", "a/../b", "/tmp/foo",
+                "a//b", "a/./b", "a/.gIt/c", "C:/temp", "a\\b", "git~1/data", "a\0b", "x. /f",
+            ]
+            safe_name(paths[n])
+        },
+        .Options => {
+            let args: Vec<Vec<str>> = [
+                ["dest"], ["-b", "new", "dest"], ["--lock", "--reason=x", "dest"], ["--", "-name"],
+                [], ["--no-checkout", "dest"], ["--orphan", "dest"], ["--reason=x", "dest"],
+                ["--det", "dest"], ["--new-git-flag", "dest"], ["-b"], ["one", "two", "three"],
+            ]
+            let words = args.take(n) catch { NotFound { .. } => return false }
+            parse_add(move words).is_some()
+        },
+    }
+}
+
+@derive(Copy, std.Eq, std.Hash)
+priv enum Observation {
+    Pending,
+    Answer { case_id: u64, accept: bool },
+}
+
+@derive(Copy)
+priv struct Policy {
+    priv rule: Rule
+    priv invert: bool = false
+}
+
+impl verify.Model<Observation, u64> for Policy {
+    fn init(_model: Self, mut out: Vec<Observation>) {
+        out.push(.Pending)
+    }
+
+    fn actions(model: Self, state: Observation, mut out: Vec<u64>) {
+        if state is .Pending {
+            for i in 0..model.rule.cases() { out.push(i) }
+        }
+    }
+
+    fn step(model: Self, state: Observation, i: u64) -> Option<Observation> {
+        if state != .Pending || i >= model.rule.cases() { return .None }
+        .Some(.Answer { case_id: i, accept: model.rule.observe(i) != model.invert })
+    }
+
+    fn check(model: Self, state: Observation, mut broken: Vec<verify.FailureId>) {
+        if state is .Answer { case_id, accept } {
+            if accept != model.rule.expected(case_id) {
+                broken.push(verify.FailureId.invariant(model.rule.id(), .Custom("case $case_id")))
+            }
+        }
+    }
+}
+
+priv fn prove(rule: Rule) needs { std.test.Asserts, std.sys.Stdio } {
+    let spec = verify.spec<Policy, Observation, u64>(Policy { rule })
+    let result = spec.try_explore(.{ name: rule.id() })
+    result.verdict.assert_proved()
+    assert result.space.is_exhausted()
+    assert result.space.states_len() == rule.cases() + 1
+    assert result.space.generated_edges() == rule.cases()
+    let accepted = false
+    let denied = false
+    for i in 0..result.space.states_len() {
+        if result.space.get_cloned(i) is .Some(.Answer { accept, .. }) {
+            if accept { accepted = true } else { denied = true }
+        }
+    }
+    assert accepted && denied
+    let mutant = verify.spec<Policy, Observation, u64>(Policy { rule, invert: true })
+    mutant.try_explore(.{}).verdict.assert_violated()
+    std.sys.Stdio.eprintln("${rule.id()} Proved: ${result.space.states_len()} states, ${result.space.generated_edges()} edges")
+}
+
+test "proof: exhaust the Ketsuen policy inventory" {
+    provide { std.sys.SystemStdio } {
+        let proved: u64 = 0
+        for rule in RULES {
+            for i in 0..proved { assert RULES[i].id() != rule.id() }
+            prove(rule)
+            proved += 1
+        }
+        assert proved == 6
+        std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
+    }
+}

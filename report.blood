@@ -1,0 +1,57 @@
+namespace ketsuen
+
+@derive(Copy, std.Json)
+priv struct Report {
+    priv tracked: u64 = 0
+    priv tracked_bytes: u64 = 0
+    priv included: u64 = 0
+    priv copied: u64 = 0
+    priv copied_bytes: u64 = 0
+    priv skipped: u64 = 0
+    priv failed: u64 = 0
+}
+
+priv fn print_stats(report: Report) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(std.json.encode(report))
+}
+
+@derive(std.Json)
+priv struct Diagnosis {
+    priv git: str
+    priv platform: str
+    priv directory: str
+    priv clone: bool
+    priv managed_add: bool
+    priv worktreeinclude: bool
+}
+
+priv fn doctor(args: Vec<str>) -> u8
+    needs { Native, std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let json = args.contains("--json")
+    let offset: u64 = if json && args[0] == "--json" { 1 } else { 0 }
+    if args.len() > 2 || (args.len() == 2 && !json) { return usage_error("doctor [--json] [directory]") }
+    let dir = if offset == args.len() { std.sys.Fs.resolve(".")? } else { std.sys.Fs.resolve(args[offset])? }
+    let git = line("", ["version"])?
+    let capable = probe(dir)?
+    let root = source_root() ?? ""
+    let include = !root.is_empty() && is_file(at(root, ".worktreeinclude"))
+    let same_volume = !root.is_empty() && std.sys.Fs.lstat(root)?.dev == std.sys.Fs.lstat(dir)?.dev
+    let committed = !(line("", ["rev-parse", "--verify", "HEAD^{commit}"]) ?? "").is_empty()
+    let active = !root.is_empty() && committed && std.sys.Env.var("KETSUEN_NATIVE") != .Some("1")
+        && managed(capable && same_volume, include, supported(git), redirected())
+    let platform = match std.os.target() {
+        .Linux => "linux",
+        .MacOs => "macos",
+        .Windows => "windows",
+        .Wasm => "wasm",
+    }
+    if json {
+        let result = Diagnosis { git, platform, directory: dir, clone: capable, managed_add: active, worktreeinclude: include }
+        std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
+    } else {
+        let verdict = if capable { "available (write isolation checked)" } else { "unavailable; Git checkout and independent copies" }
+        std.sys.Stdio.write_out("$git · $platform\nDirectory: $dir\nCopy-on-write: $verdict\nManaged add: $active\n.worktreeinclude: $include\n")?
+    }
+    0
+}

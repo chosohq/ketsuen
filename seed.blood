@@ -1,0 +1,117 @@
+namespace ketsuen
+
+priv const PLAIN: str = ":(attr:!filter !ident !working-tree-encoding !eol !crlf !text)"
+
+@derive(Copy)
+priv struct Seed {
+    priv name: view str
+    priv oid: view str
+    priv size: u64
+}
+
+priv fn compatible(dir: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = git_command(dir, ["config", "--get-regexp", "^core\\.(sparsecheckout|autocrlf|eol|ignorestat)$"])
+    let out = std.sys.Process.run_status(cmd)?
+    if exit_code(out.status) == 1 { return true }
+    if exit_code(out.status) != 0 { return false }
+    for row in std.text.ascii_lower_str(out.stdout).lines() {
+        match row {
+            "core.sparsecheckout false" | "core.autocrlf false" | "core.eol lf"
+            | "core.ignorestat false" | "" => {},
+            _ => return false,
+        }
+    }
+    true
+}
+
+priv fn regular(header: str) -> bool {
+    (header.starts_with("H 100644 ") || header.starts_with("H 100755 ")) && header.ends_with(" 0")
+}
+
+priv fn source_index(root: str) -> std.SecureMap<str, str>
+    needs { std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
+    let entries = std.SecureMap.new<str, str>()?
+    let listing = query(root, ["ls-files", "-z", "-v", "--stage", "--", PLAIN])?
+    for row in listing.split_views("\0") {
+        let parts = std.text.split_once(row, "\t") catch { NotFound { .. } => continue }
+        if regular(parts.before) {
+            entries.insert(move parts.after, move parts.before)
+        }
+    }
+    entries
+}
+
+priv fn can_seed(ordinary: bool, same_entry: bool, safe: bool) -> bool {
+    ordinary && same_entry && safe
+}
+
+priv fn stage_files(root: str, listing: str, temp: str) -> Vec<Seed> from { listing }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, Native, std.os.Libc } fails { std.sys.IoError } {
+    let entries = source_index(root)?
+    let staged: Vec<Seed> = []
+    for row in listing.split_views("\0") {
+        let split = row.find("\t") catch { NotFound { .. } => continue }
+        let name: view str = row[split + 1..]
+        let header = row[0..split]
+        let .Some(entry) = entries.get_view_str(name) else { continue }
+        if !can_seed(regular(header), entry == header, safe_name(name)) { continue }
+        if !(parents(root, name, false) ?? false) || !is_file(at(root, name)) { continue }
+        let mode: u32 = if header.starts_with("H 100755 ") { 511 } else { 438 }
+        let path = at(temp, "${staged.len()}")
+        if !clone_file(at(root, name), path, mode, true)? {
+            if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+            continue
+        }
+        staged.push(Seed { name, oid: row[9..split - 2], size: std.sys.Fs.lstat(path)?.len })
+    }
+    staged
+}
+
+priv fn blob_ids(dest: str, folder: str, count: u64) -> Vec<str>
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let names = std.bytes.Bytes.new()
+    for i in 0..count { names.push_str("$folder/$i\n") }
+    let cmd = git_command(dest, ["hash-object", "--no-filters", "--stdin-paths"])
+    let child = std.sys.spawn_stdin(cmd)?
+    child.write_all(names.view_of()) catch {
+        e => {
+            std.sys.PipeChild.abort(move child)
+            fail e
+        },
+    }
+    let result = std.sys.PipeChild.close(move child)?
+    let ids = result.stdout.lines()
+    if exit_code(result.status) != 0 || ids.len() != count {
+        fail std.sys.io(.Invalid, "git hash-object: ${result.stderr.trim()}")
+    }
+    ids
+}
+
+priv fn seed(root: str, dest: str, mut report: Report)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, Native, std.os.Libc }
+    fails { std.sys.IoError } {
+    if !compatible(root)? || !compatible(dest)? { return }
+    let _ = query(dest, ["read-tree", "HEAD"])?
+    let temp = scratch(dest)?
+    defer clear_scratch(temp)
+    let listing = query(dest, ["ls-files", "-z", "-v", "--stage", "--", PLAIN])?
+    let staged = stage_files(root, listing, temp)?
+    if staged.is_empty() { return }
+    let folder = temp[dest.len() + 1..]
+    let ids = blob_ids(dest, folder, staged.len())?
+    for i in 0..staged.len() {
+        let file = staged[i]
+        if !verified(ids[i], file.oid) || !parents(dest, file.name, true)? { continue }
+        if publish(at(temp, "$i"), at(dest, file.name))? {
+            report.tracked += 1
+            report.tracked_bytes += file.size
+        }
+    }
+    if report.tracked > 0 {
+        let _ = query(dest, ["update-index", "-q", "--ignore-missing", "--really-refresh"])?
+    }
+}
+
+priv fn verified(actual: str, expected: str) -> bool {
+    (expected.len() == 40 || expected.len() == 64) && actual == expected
+}

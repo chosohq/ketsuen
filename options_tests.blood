@@ -1,0 +1,51 @@
+namespace ketsuen
+
+test "add preserves path, branch, lock and option terminator" {
+    let .Some(plan) = parse_add(["-q", "-b", "feature", "--lock", "--reason", "offline", "--", "-my tree", "HEAD"]) else {
+        assert false
+        return
+    }
+    assert plan.quiet && plan.lock && plan.path == "-my tree"
+    let expected: Vec<str> = ["worktree", "add", "--no-checkout", "-q", "-b", "feature", "--lock", "--reason", "offline", "--", "-my tree", "HEAD"]
+    assert creation_args(plan.lock, move plan.options) == expected
+}
+
+test "add takes an initialization lock only when the caller did not request one" {
+    let .Some(plan) = parse_add(["--checkout", "--detach", "dest"]) else {
+        assert false
+        return
+    }
+    let expected: Vec<str> = ["worktree", "add", "--no-checkout", "--lock", "--reason=initializing", "--detach", "dest"]
+    assert creation_args(plan.lock, move plan.options) == expected
+}
+
+test "Git versions and host-specific suffixes" {
+    assert supported("git version 2.36.0")
+    assert supported("git version 2.50.1.windows.1")
+    assert supported("git version 2.42.0 (Apple Git-151)")
+    assert !supported("git version 2.35.1")
+    assert !supported("unknown")
+    assert exit_code(.Signal { number: 2 }) == 130
+    assert exit_code(.Code { code: 128 }) == 128
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn classify(name: str, header: str, oid: str) -> bool {
+    can_seed(regular(header), verified(oid, oid), safe_name(name))
+}
+
+test "per-file admission borrows names and hashes without heap allocations or copies" {
+    let oid = std.text.repeat("a", 64)
+    let name = std.text.repeat("folder/", 10)
+    assert classify("${name}日本語 file", "H 100644 $oid 0", oid)
+    assert !classify("${name}.git/config", "H 100644 $oid 0", oid)
+    assert !classify("link", "H 120000 $oid 0", oid)
+    assert !classify("skip", "S 100644 $oid 0", oid)
+    assert !classify("assume", "h 100644 $oid 0", oid)
+}
+
+test "include only previews eligible entries" {
+    assert placement(true, true, false, false, true) == .Preview
+    assert placement(true, true, false, true, true) == .Skip
+    assert placement(true, true, true, false, true) == .Skip
+}

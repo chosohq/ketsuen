@@ -1,0 +1,141 @@
+# Ketsuen
+
+Create independent Git worktrees without writing a second copy of every
+unchanged file. Ketsuen is a native [Blood](https://github.com/anomalyco/blood)
+rewrite of [git-coworktree](https://github.com/dwisiswant0/git-coworktree),
+licensed under [Apache 2.0](LICENSE).
+
+```sh
+git ketsuen doctor
+git ketsuen add -b feature ../feature
+git ketsuen list
+git ketsuen remove ../feature
+```
+
+Use it from a working tree like `git worktree`. Git still decides what
+belongs in the checkout. Ketsuen adds an on-disk clone probe, optional JSON
+statistics and a previewable, resumable way to bring along ignored files,
+including on Windows. It never installs a hook or changes Git configuration.
+
+## Install
+
+Download your platform's artifact from a successful
+[Check run](https://github.com/chosohq/ketsuen/actions/workflows/check.yml).
+Extract the archive (including the `.tar.gz` on Unix) and put `git-ketsuen`
+or `git-ketsuen.exe` on `PATH`. Check `git ketsuen --version` from a terminal.
+Git discovers the executable by its `git-` prefix. No Blood runtime is needed.
+
+To build from source, install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
+and its native build prerequisites. Git 2.36 or newer is recommended.
+
+```sh
+git clone https://github.com/chosohq/ketsuen
+cd ketsuen
+blood pkg fetch
+blood --frozen build --release -o git-ketsuen
+mkdir -p "$HOME/.local/bin"
+install -m 755 git-ketsuen "$HOME/.local/bin/git-ketsuen"
+```
+
+On Windows, use [Blood's Windows setup](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md)
+and Git for Windows. From PowerShell in the cloned repository:
+
+```powershell
+blood pkg fetch
+blood --frozen build --release -o git-ketsuen.exe
+$env:Path = "$PWD;$env:Path"
+git ketsuen doctor --json
+```
+
+That PATH change lasts for the current PowerShell session. For permanent
+installation, copy the executable into a directory already on your user PATH.
+
+| Native target | Copy-on-write path | If unavailable |
+| --- | --- | --- |
+| Linux x86-64 | `FICLONE` on capable volumes such as XFS or Btrfs | Git checkout + independent includes |
+| macOS 15+ Apple Silicon | `fclonefileat` on APFS | Same fallback |
+| Windows 10/11 x64 | Best-effort `FSCTL_DUPLICATE_EXTENTS_TO_FILE` on compatible volumes such as ReFS | Same fallback, including ordinary NTFS |
+
+Blood's Windows toolchain is experimental. The matrix tests ordinary Windows
+worktrees, not ReFS. Cloning is volume- and file-dependent: try
+`git ketsuen doctor --json /path/to/existing/directory` on the intended
+volume. This writes and removes a small temporary probe, then reports
+whether editing the clone left its source unchanged. Cross-volume worktrees
+do not share blocks.
+
+## Bring ignored files along
+
+At the root of the **source** worktree, create `.worktreeinclude` using Git
+ignore patterns:
+
+```gitignore
+.env.local
+cache/
+config/dev.json
+```
+
+Only regular files that are **both** ignored by Git and selected here
+qualify. Review the patterns and checkout hooks before using this in a
+repository: ignored files may contain secrets. Omit sensitive paths if the
+destination should not receive them. Use `KETSUEN_NATIVE=1` for a plain
+`git worktree add` instead.
+
+On a managed `add`, these files arrive before `post-checkout`. For an
+existing worktree of the same repository:
+
+```sh
+git ketsuen include --dry-run ../feature   # JSON array, no writes
+git ketsuen include ../feature             # only missing files
+```
+
+Existing files are never replaced. A second run can fill gaps in an existing
+directory. Symlinks, special files, nested repositories, unsafe names and
+missing tracked parents (including sparse paths) are skipped. The file
+contents are published individually, not as one directory transaction.
+Extended attributes and empty directories are not guaranteed. On volumes
+without cloning, allow space for full copies.
+
+```sh
+KETSUEN_STATS=1 git ketsuen add --detach ../review HEAD~1
+```
+
+Statistics go to stderr. `tracked` and `tracked_bytes` count verified clones
+placed **before** Git's final checkout; `included` counts ignored files
+placed, `copied` and `copied_bytes` count the copy fallback, and `skipped`
+and `failed` cover include conflicts and errors. These are logical bytes,
+not disk savings. A managed add warns on include failures and keeps the
+checkout. Standalone `include` returns a failure status on errors.
+
+## How it works
+
+1. Ask Git to register a locked worktree without checkout. Preserve a
+   requested `--lock` and `--reason`.
+2. Let Git read the target tree. Match ordinary index entries by path,
+   mode, stage and object ID. Exclude paths with checkout transformations,
+   and skip seeding for sparse checkouts and incompatible settings.
+3. Clone candidates into a private staging directory. Ask Git to hash the
+   **cloned bytes** in one batch without filters. Only publish exact matches.
+   Source and destination never share an inode.
+4. Let Git refresh the index and complete `reset --hard` **in the newly
+   created worktree only**. Release the temporary lock, apply includes and
+   run the source repository's `post-checkout` hook once.
+
+Other Git worktree commands run as-is. Unrecognized or abbreviated `add`
+options, `--orphan`, `--no-checkout`, redirected Git directories or indexes,
+unborn HEAD and older Git versions go to Git without automatic includes.
+The managed path expects UTF-8 names and does not patch Git index bytes.
+The extra index operations may trigger `post-index-change` more often than
+native Git. A failing `post-checkout` keeps the worktree and returns failure.
+
+Use trusted local worktrees. Do not concurrently replace directories or
+change checkouts during a run. If checkout is interrupted, inspect
+`git worktree list --porcelain` and the new directory before unlocking or
+removing it. Ketsuen does not recursively delete an incomplete worktree
+that may now contain your files.
+
+## Evidence and contributing
+
+Run `bash scripts/check` (Git Bash on Windows). See the
+[engineering rules](AGENTS.md), [proof inventory and native tests](docs/verification.md)
+and [reproducible benchmark](docs/benchmark.md). The goal is space-efficient
+isolation, not a guaranteed speedup.
