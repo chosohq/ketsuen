@@ -42,8 +42,8 @@ relative `post-checkout` hook. It also exercises old revisions, CRLF
 conversion, dirty files, Unicode paths, locks, dry-run, retry and refusal to
 follow a symlink on Unix. A failing hook must leave the checkout intact.
 
-On macOS the gate requires clone success. On Linux CI runs a second pass on
-a reflink-enabled loop-mounted XFS volume and requires `filefrag` to report
+On macOS the gate requires clone success. On both x86-64 and ARM64 Linux,
+CI runs a second pass on a reflink-enabled loop-mounted XFS volume and requires `filefrag` to report
 shared extents. To run that pass locally on an existing volume:
 
 ```sh
@@ -51,7 +51,11 @@ cd tools
 KETSUEN_TEST_DIR=/absolute/path/on/xfs blood run -- --require-clone
 ```
 
-Windows CI exercises the native executable and ordinary copies. A successful
+Windows CI exercises the native executable and ordinary copies on x64 and
+ARM64. The x64 job also builds the ARM64 CLI and fixture runner with the
+Windows SDK. The Windows 11 ARM64 job checks the host architecture and both
+PE machine fields before running the fixtures; the policy proofs run on
+the compiler host, not on Windows ARM64. A successful
 NTFS run is **not** evidence of block sharing on ReFS. Use `doctor --json`
 on the actual destination and check the `clone` field. A probe confirms a
 successful OS call and independent writes on one test file, not that every

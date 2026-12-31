@@ -22,6 +22,9 @@ jobs:
           - runner: ubuntu-24.04
             platform: linux-x86_64
             sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
           - runner: macos-15
             platform: macos-arm64
             sha: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
@@ -62,6 +65,20 @@ jobs:
           "BLOOD_STD_STORE=$env:RUNNER_TEMP\sdk\share\blood\std-store" >> $env:GITHUB_ENV
       - name: Check, prove, build and exercise the CLI
         run: bash scripts/check
+      - name: Cross-compile the Windows ARM64 CLI and integration runner
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p arm64/tools
+          blood --frozen build --release --target windows-arm64 -o arm64/git-ketsuen.exe
+          cd tools
+          blood --frozen build --release --target windows-arm64 -o ../arm64/tools/integration.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os == 'Windows'
+        with:
+          name: windows-arm64-test-input
+          path: arm64/
+          if-no-files-found: error
+          retention-days: 1
       - name: Verify real shared extents on XFS
         if: runner.os == 'Linux'
         run: |
@@ -88,4 +105,40 @@ jobs:
         with:
           name: ketsuen-${{ matrix.platform }}
           path: dist/*
+          if-no-files-found: error
+
+  windows-arm64:
+    runs-on: windows-11-arm
+    needs: native
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-arm64-test-input
+          path: .
+      - name: Verify ARM64 machine types and run native Git fixtures
+        working-directory: tools
+        shell: pwsh
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
+            throw 'Windows ARM64 host required'
+          }
+          foreach ($path in '..\git-ketsuen.exe', '.\integration.exe') {
+            $image = [IO.File]::ReadAllBytes((Resolve-Path $path))
+            $header = [BitConverter]::ToInt32($image, 0x3c)
+            if ([BitConverter]::ToUInt16($image, $header + 4) -ne 0xaa64) {
+              throw "$path is not an ARM64 executable"
+            }
+          }
+          .\integration.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ketsuen-windows-arm64
+          path: |
+            git-ketsuen.exe
+            README.md
+            LICENSE
           if-no-files-found: error

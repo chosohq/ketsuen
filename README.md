@@ -52,9 +52,9 @@ installation, copy the executable into a directory already on your user PATH.
 
 | Native target | Copy-on-write path | If unavailable |
 | --- | --- | --- |
-| Linux x86-64 | `FICLONE` on capable volumes such as XFS or Btrfs | Git checkout + independent includes |
+| Linux x86-64 and ARM64 | `FICLONE` on capable volumes such as XFS or Btrfs | Git checkout + independent includes |
 | macOS 15+ Apple Silicon | `fclonefileat` on APFS | Same fallback |
-| Windows 10/11 x64 | Best-effort `FSCTL_DUPLICATE_EXTENTS_TO_FILE` on compatible volumes such as ReFS | Same fallback, including ordinary NTFS |
+| Windows 10/11 x64 and Windows 11 ARM64 | Best-effort `FSCTL_DUPLICATE_EXTENTS_TO_FILE` on compatible volumes such as ReFS | Same fallback, including ordinary NTFS |
 
 Blood's Windows toolchain is experimental. The matrix tests ordinary Windows
 worktrees, not ReFS. Cloning is volume- and file-dependent: try
@@ -62,6 +62,19 @@ worktrees, not ReFS. Cloning is volume- and file-dependent: try
 volume. This writes and removes a small temporary probe, then reports
 whether editing the clone left its source unchanged. Cross-volume worktrees
 do not share blocks.
+
+For ARM64 use the `ketsuen-linux-arm64` or `ketsuen-windows-arm64` artifact,
+not the intermediate test bundle. Linux ARM64 has its own Blood compiler.
+Blood 0.0.28 ships only an x64 compiler for Windows, so CI cross-compiles the
+ARM64 executables on Windows x64, then checks the machine type and runs them
+on Windows 11 ARM64. To cross-build on Windows x64, install the Visual Studio
+ARM64 C++ tools and run:
+
+```powershell
+blood --frozen build --release --target windows-arm64 -o git-ketsuen.exe
+```
+
+32-bit ARM is not a supported Blood target.
 
 ## Bring ignored files along
 
