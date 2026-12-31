@@ -75,6 +75,7 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     let dest = "${repo.base}/feature 日本語"
     let blob = std.text.repeat("isolation\n", 131072)
     std.sys.write_text("$src/large", blob)?
+    std.sys.write_text("$src/large-copy", blob)?
     std.sys.write_text("$src/change", "original")?
     std.sys.write_text("$src/.gitignore", ".env\ncache/\nother.local\n")?
     std.sys.write_text("$src/.worktreeinclude", ".env\ncache/\nnot-ignored\n")?
@@ -84,6 +85,7 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     std.sys.write_text("$src/change", "committed")?
     commit(repo, "change")?
     std.sys.write_text("$src/change", "modified!")?
+    overwrite("$src/large-copy", "different")?
     std.sys.write_text("$src/.env", "local-only")?
     std.sys.write_text("$src/other.local", "not opted in")?
     std.sys.write_text("$src/not-ignored", "not ignored")?
@@ -103,6 +105,7 @@ priv fn exercise(repo: Fixture, require_clone: bool)
         }
     }
     require(std.sys.Fs.read_text("$dest/change")? == "committed", "dirty source leaked")?
+    require(std.sys.Fs.read_text("$dest/large-copy")? == blob, "duplicate blob reused a dirty source")?
     require(std.sys.Fs.read_text("$dest/win")? == "hello\r\n", "checkout conversion lost")?
     require(std.sys.Fs.read_text("$dest/.env")? == "local-only", "missing ignored file")?
     require(!std.sys.Fs.exists("$dest/not-ignored")? && !std.sys.Fs.exists("$dest/other.local")?, "extra file included")?
@@ -111,6 +114,7 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     require(listing.contains("locked keep me") && cli(repo, ["list", "--porcelain", "-z"])?.stdout == listing, "worktree list or lock mismatch")?
     require(git(repo, dest, ["rev-parse", "ORIG_HEAD"])? == git(repo, src, ["rev-parse", "HEAD"])?, "wrong ORIG_HEAD")?
     overwrite("$dest/large", "changed")?
+    require(std.sys.Fs.read_text("$dest/large-copy")? == blob, "duplicate entries share an inode")?
     overwrite("$dest/cache/nested/lib", "changed")?
     require(std.sys.Fs.read_text("$src/large")? == blob && std.sys.Fs.read_text("$src/cache/nested/lib")? == blob, "writes not isolated")?
     std.sys.write_text("$dest/.env", "keep me")?
@@ -151,6 +155,31 @@ priv fn hooks(repo: Fixture)
         },
     }
     std.sys.Fs.close(move fd)?
+    let _ = cli(repo, ["prepare", "../stand by"])?
+    let pool = "${repo.base}/stand by"
+    require(!std.sys.Fs.exists("$pool/hook.log")? && !std.sys.Fs.exists("$pool/.env")?, "prepare included local files or ran the hook")?
+    std.sys.write_text("$pool/change", "modified!")?
+    let modified = invoke(repo, src, repo.cli, ["take", "../stand by", "../hooked"])?
+    require(modified.status != .Code { code: 0 } && std.sys.Fs.read_text("$pool/change")? == "modified!", "modified standby consumed")?
+    let _ = git(repo, pool, ["restore", "change"])?
+    let _ = git(repo, src, ["commit", "--allow-empty", "-qm", "new HEAD"])?
+    let stale = invoke(repo, src, repo.cli, ["take", "../stand by", "../hooked"])?
+    require(stale.status != .Code { code: 0 } && std.sys.Fs.exists("$pool/large")?, "stale standby consumed")?
+    let _ = cli(repo, ["remove", "../stand by"])?
+    let _ = cli(repo, ["prepare", "../stand by"])?
+    std.sys.write_text("$pool/.env", "do not move")?
+    let dirty = invoke(repo, src, repo.cli, ["take", "../stand by", "../hooked"])?
+    require(dirty.status != .Code { code: 0 } && std.sys.Fs.read_text("$pool/.env")? == "do not move", "dirty standby consumed")?
+    std.sys.Fs.remove("$pool/.env")?
+    let occupied = invoke(repo, src, repo.cli, ["take", "../stand by", "../source"])?
+    require(occupied.status != .Code { code: 0 } && std.sys.Fs.exists("$pool/large")?, "occupied destination allowed")?
+    std.sys.write_text("$src/.env", "fresh")?
+    let _ = cli(repo, ["take", "../stand by", "../hooked"])?
+    require(!std.sys.Fs.exists(pool)? && std.sys.Fs.read_text("$dir/.env")? == "fresh", "handoff reused stale ignored data")?
+    require(std.sys.Fs.read_text("$dir/hook.log")?.trim() == "called", "handoff hook timing or count")?
+    let again = invoke(repo, src, repo.cli, ["take", "../hooked", "../again"])?
+    require(again.status != .Code { code: 0 }, "standby consumed twice")?
+    let _ = cli(repo, ["remove", "-f", "../hooked"])?
     let _ = cli(repo, ["add", "--detach", "../hooked"])?
     require(std.sys.Fs.read_text("$dir/hook.log")?.trim() == "called", "hook count or timing")?
     if !(std.os.target() is .Windows) {

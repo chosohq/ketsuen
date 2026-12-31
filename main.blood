@@ -6,6 +6,8 @@ Ketsuen 0.1.0 — independent Git worktrees, shared disk blocks
 Usage: git ketsuen <command> [options]
 
   add [git options] <path> [commit]   Create a worktree; clone unchanged files when possible
+  prepare <standby>                  Build a detached checkout ahead of time
+  take <standby> <destination>       Move a prepared checkout into use at current HEAD
   include [--dry-run] <path>         Bring across missing ignored files from .worktreeinclude
   doctor [--json] [directory]         Test block cloning and independent writes on that volume
   list, move, remove, ...             Forward directly to git worktree
@@ -53,7 +55,10 @@ priv fn dispatch() -> u8
         std.sys.Stdio.write_out("ketsuen 0.1.0\n")?
         return 0
     }
-    if command != "add" && command != "include" && command != "doctor" { return passthrough()? }
+    match command {
+        "add" | "include" | "doctor" | "prepare" | "take" => {},
+        _ => return passthrough()?,
+    }
     let args: Vec<str> = []
     while std.sys.Env.arg_bytes(args.len() + 1) is .Some(word) {
         let arg = std.bytes.Bytes.into_str(move word) catch { std.Malformed { .. } => return passthrough()? }
@@ -63,6 +68,8 @@ priv fn dispatch() -> u8
     match command {
         "doctor" => doctor(args)?,
         "include" => include_command(args, stats)?,
+        "prepare" => prepare(args)?,
+        "take" => take_ready(args)?,
         "add" => {
             if std.sys.Env.var("KETSUEN_NATIVE") != .Some("1") {
                 if parse_add(move args) is .Some(plan) {

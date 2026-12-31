@@ -25,8 +25,9 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K04 | [Include publication](../include.blood) | All combinations of ignored, selected, tracked, occupied and preview | 33 | 32 |
 | K05 | [Relative names](../paths.blood) | 16 representative names including traversal, Git metadata, Windows separators and UTF-8 | 17 | 16 |
 | K06 | [Argument routing](../options.blood) | 12 representative option vectors, including explicit checkout exclusions and unknown flags | 13 | 12 |
+| K07 | [Standby handoff](../ready.blood) | All 16 combinations of matching commit, detached state, clean state and absent destination | 17 | 16 |
 
-The six graphs cover **100 states and 94 edges**. They prove the stated
+The seven graphs cover **117 states and 110 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies its actual hexadecimal object IDs. The policy does not implement
@@ -41,6 +42,12 @@ through open descriptors to test isolation, and checks includes before a
 relative `post-checkout` hook. It also exercises old revisions, CRLF
 conversion, dirty files, Unicode paths, locks, dry-run, retry and refusal to
 follow a symlink on Unix. A failing hook must leave the checkout intact.
+The runner overwrites one of two equal blobs in place and verifies that
+neither the other path nor the source changes. It checks that preparation
+does not run `post-checkout` or include local files, `take` refuses a stale or dirty
+standby or an occupied destination, and a successful move uses fresh
+includes, runs the hook and consumes the standby once. K07 models the
+admission decision, not Git's status reporting or atomicity of the move.
 
 On macOS the gate requires clone success. On both x86-64 and ARM64 Linux,
 CI runs a second pass on a reflink-enabled loop-mounted XFS volume and requires `filefrag` to report

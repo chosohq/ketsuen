@@ -17,6 +17,34 @@ belongs in the checkout. Ketsuen adds an on-disk clone probe, optional JSON
 statistics and a previewable, resumable way to bring along ignored files,
 including on Windows. It never installs a hook or changes Git configuration.
 
+## Have a checkout ready before you need it
+
+For a large repository or the next agent session, move the expensive part
+off the critical path:
+
+```sh
+git ketsuen prepare ../standby         # do this ahead of time
+git ketsuen take ../standby ../review  # claim it once, when work starts
+git -C ../review switch -c feature     # optional: start a branch
+```
+
+`prepare` creates a real, detached worktree at the source's current commit.
+It consumes time and storage up front. `take` checks that the standby still
+belongs to this repository, is clean and detached at that commit, and that
+the requested destination does not exist. It then asks Git to **move**, not
+copy, the worktree. Only now are the current ignored files included and
+`post-checkout` run. The standby is consumed even if that hook fails.
+
+Use a separate standby path for each checkout, on the destination volume.
+Leave it untouched, including its index and Git configuration. If HEAD
+changes or `take` refuses the move, inspect the standby with `git -C
+../standby status --ignored`. To discard an unused, clean standby run
+`git worktree remove ../standby`. Git's normal move restrictions apply,
+including its restrictions on worktrees with submodules.
+
+This reduces **wait time**, not total work. For a one-off checkout, use
+`add`. See [timings including preparation and first status](docs/benchmark.md).
+
 ## Install
 
 Download your platform's artifact from a successful
@@ -123,12 +151,15 @@ checkout. Standalone `include` returns a failure status on errors.
 
 1. Ask Git to register a locked worktree without checkout. Preserve a
    requested `--lock` and `--reason`.
-2. Let Git read the target tree. Match ordinary index entries by path,
+2. Let Git read the target tree. Walk the two sorted listings together,
+   matching ordinary index entries by path,
    mode, stage and object ID. Exclude paths with checkout transformations,
    and skip seeding for sparse checkouts and incompatible settings.
 3. Clone candidates into a private staging directory. Ask Git to hash the
    **cloned bytes** in one batch without filters. Only publish exact matches.
-   Source and destination never share an inode.
+   For repeated blobs of at least 64 KiB with identical modes, verify one
+   private sample and reflink that sample separately for each path. If the
+   sample doesn't match, Git writes the group. No two paths share an inode.
 4. Let Git refresh the index and complete `reset --hard` **in the newly
    created worktree only**. Release the temporary lock, apply includes and
    run the source repository's `post-checkout` hook once.

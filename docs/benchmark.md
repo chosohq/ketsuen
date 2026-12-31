@@ -6,14 +6,93 @@ with at least 512 MiB free. From the repository:
 
 ```sh
 cd tools
-KETSUEN_TEST_DIR=/absolute/path/on/volume blood run -- --benchmark
+export KETSUEN_TEST_DIR=/absolute/path/on/volume
+blood run -- --benchmark
+blood run -- --benchmark --unique
+blood run -- --benchmark --small
+blood run -- --benchmark --large
 ```
 
 The Blood runner creates a disposable SHA-1 repository with 32 identical
-4 MiB files and 256 small files. It rotates the programs' order, warms each
-once, times seven detached adds at HEAD and reports the median. It verifies
-the resulting worktree is clean and removes it outside the measured interval.
+4 MiB files and 256 small files. `--unique` changes the prefix of each large
+file to give each a distinct blob. `--small` uses only 4,096 small files.
+`--large` uses 512 identical 4 MiB files plus 256 small files and needs at
+least 5 GiB free. The runner rotates the programs' order, warms each once,
+times seven detached checkouts at HEAD and reports the median. It measures
+both the command and the interval from command start through the first
+clean `git status --porcelain`. Removal is outside the timed interval.
 There are no includes, so all programs produce the same checkout.
+
+## Prepared versus on-demand checkout
+
+**Only prebuilt handoff crossed 100×, and only on the 2 GiB fixture.**
+`take` moved a clean, detached worktree in 14.96 ms versus 2,873.48 ms for
+an upstream `add` (192×). Through first status it was 20.16 ms versus
+3,640.10 ms (181×). This compares wait time when a standby already exists,
+not equivalent work. Creating that standby separately cost 7.18 seconds.
+If you don't have idle time to prepare, upstream was faster on these runs.
+
+Medians in milliseconds. Each pair is **command / through first status**.
+Preparation is a separate, one-time cost for each handoff.
+
+| Fixture | Git | git-coworktree | Ketsuen add | Ketsuen prepare | Ketsuen take |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 128 MiB repeated | 192 / 694 | 248 / 683 | 849 / 853 | 860 | 19 / 25 |
+| 128 MiB distinct | 179 / 652 | 239 / 672 | 1,093 / 1,099 | 1,155 | 19 / 25 |
+| 4,096 small files | 262 / 312 | 456 / 512 | 794 / 841 | 814 | 27 / 42 |
+| 2 GiB repeated | 3,077 / 4,294 | 2,873 / 3,640 | 7,693 / 7,700 | 7,181 | 15 / 20 |
+
+Same Linux environment and upstream revision as below, using Git's native
+executable directory first on `PATH` for every participant, not the host
+launcher. The earlier timings below are not directly comparable. On the
+2 GiB workload, before reusing verified samples, the same benchmark measured
+15.40 s for Ketsuen add and 12.96 s for prepare. The optimization avoids
+rehashing identical staged content, but Git still refreshes every entry.
+The workload is synthetic, the files are highly compressible, and the
+results are sensitive to the filesystem, machine load and Git's stat cache.
+Handoff is an alternative to waiting, not a reduction in total CPU or I/O.
+
+<details>
+<summary>Sorted observations (μs), including setup and first status</summary>
+
+Each row lists command samples, then command through status. Preparation
+has no second series. Series are sorted separately, not paired by position.
+
+```text
+128 MiB repeated
+git     170939 175659 180460 191659 194530 199671 202161 / 584470 599549 602592 693673 711684 713134 749936
+upstream 212311 239432 242219 247629 255793 268139 277640 / 356976 641228 669122 682984 727903 735489 778572
+add     673571 700438 752025 848847 1457025 1665419 1875267 / 678016 707249 757019 852989 1461796 1670121 1881339
+prepare 661984 710066 773517 859626 1499143 1616747 1671760
+take    14477 15909 17662 19256 19781 19954 22981 / 19223 21790 22009 25159 25841 25889 28196
+
+128 MiB distinct
+git     152602 177541 179008 179042 194382 195510 196453 / 200794 590619 615709 652105 666703 666953 752801
+upstream 220474 237826 238638 238960 242930 245506 246455 / 608289 621446 659280 671718 720185 722867 744033
+add     928502 1045130 1051153 1093348 1130676 1228214 1798014 / 933428 1049874 1087390 1098601 1134841 1232578 1802335
+prepare 989463 989560 1134063 1154828 1189275 1222509 1297778
+take    13844 17763 18044 18690 43988 44967 50532 / 18347 22487 24735 24781 75374 85718 90231
+
+4,096 small files
+git     236018 245038 249131 262267 265372 273156 281205 / 299363 310953 311386 311508 325724 330009 338621
+upstream 434451 441980 447393 456378 458646 471077 494123 / 476056 488749 489852 512042 525714 528600 558844
+add     756204 778944 780138 794492 808199 814939 886618 / 797908 801864 807263 841326 862978 866088 930483
+prepare 770789 793754 813657 813979 824754 831628 903428
+take    21396 22823 23112 26820 27095 66712 72690 / 32829 35163 39624 42244 42853 122370 129697
+
+2 GiB repeated
+git     2668182 2902531 3019534 3076505 3166014 3535027 3854996 / 3355107 3481871 3874524 4293880 4606880 4740656 5286072
+upstream 2733818 2734238 2767164 2873482 2891127 3031275 3169784 / 2988840 3564880 3567741 3640103 4176223 4579610 4612791
+add     6349963 6557812 6862645 7692782 7777083 8073008 9060423 / 6355481 6562920 6869010 7699818 7783552 8079336 9066153
+prepare 6510010 6543656 7031551 7180587 7187683 7344569 7944681
+take    12603 14052 14124 14960 15235 18395 18477 / 16930 18596 19290 20156 20378 23572 24535
+
+2 GiB repeated before sample reuse
+add     13474067 14459616 15004172 15399597 16173705 16671764 17160803 / 13480230 14465205 15010065 15405797 16179995 16678384 17167351
+prepare 12067107 12258345 12748751 12958519 13666654 14057596 16692063
+```
+
+</details>
 
 ## Initial Linux measurement
 

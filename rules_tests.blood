@@ -8,9 +8,10 @@ priv enum Rule {
     Include,
     Path,
     Options,
+    Handoff,
 }
 
-priv const RULES: [Rule; 6] = [.Route, .Seed, .Verify, .Include, .Path, .Options]
+priv const RULES: [Rule; 7] = [.Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff]
 
 priv fn Rule.id(rule: Rule) -> str {
     match rule {
@@ -20,6 +21,7 @@ priv fn Rule.id(rule: Rule) -> str {
         .Include => "K04",
         .Path => "K05",
         .Options => "K06",
+        .Handoff => "K07",
     }
 }
 
@@ -31,6 +33,7 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .Include => 32,
         .Path => 16,
         .Options => 12,
+        .Handoff => 16,
     }
 }
 
@@ -42,6 +45,7 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .Include => n == 3,
         .Path => n < 4,
         .Options => n < 4,
+        .Handoff => n == 15,
     }
 }
 
@@ -71,6 +75,11 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
             ]
             let words = args.take(n) catch { NotFound { .. } => return false }
             parse_add(move words).is_some()
+        },
+        .Handoff => {
+            let expected = std.text.repeat("a", 40)
+            let actual = std.text.repeat(if n & 1 != 0 { "a" } else { "b" }, 40)
+            ready_for_use(expected, actual, n & 2 != 0, n & 4 != 0, n & 8 != 0)
         },
     }
 }
@@ -140,7 +149,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 6
+        assert proved == 7
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }

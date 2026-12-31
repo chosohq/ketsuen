@@ -64,31 +64,45 @@ priv fn managed(clone: bool, include: bool, supported_git: bool, override_env: b
 priv fn add(move plan: Add, stats: bool) -> u8
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, Native, std.os.Libc }
     fails { std.sys.IoError } {
-    if redirected() || (line("", ["rev-parse", "--verify", "HEAD^{commit}"]) ?? "").is_empty() {
-        return passthrough()?
+    if redirected() { return passthrough()? }
+    let current = inspect("") catch {
+        std.sys.IoError { .. } => {
+            let source = source_root() ?? ""
+            if source.is_empty() { return passthrough()? }
+            let linked = inspect(source) catch { std.sys.IoError { .. } => return passthrough()? }
+            linked.hooks = line("", ["rev-parse", "--path-format=absolute", "--git-path", "hooks"])?
+            move linked
+        },
     }
-    let root = source_root() ?? ""
-    if root.is_empty() { return passthrough()? }
-    let include = is_file(at(root, ".worktreeinclude"))
-    let clone = can_clone(root, plan.path) ?? false
+    let include = is_file(at(current.root, ".worktreeinclude"))
+    let clone = can_clone(current.root, plan.path) ?? false
     if !managed(clone, include, supported(line("", ["version"])?), redirected()) {
         if stats { print_stats(.{}) }
         return passthrough()?
     }
-    let hooks = line("", ["rev-parse", "--path-format=absolute", "--git-path", "hooks"])?
     let created = run("", creation_args(plan.lock, move plan.options))?
     if created != 0 { return created }
-    let dest = linked_root(root, plan.path)?
+    let target = inspect(plan.path)?
+    if !same_directory(target.root, plan.path)? || same_directory(target.root, current.root)?
+        || !same_directory(current.common, target.common)? {
+        fail std.sys.io(.Invalid, "new worktree identity mismatch: ${plan.path}")
+    }
+    let dest = target.root
     let report = Report {}
-    let rc = checkout(plan.lock, plan.quiet, root, dest, clone, mut report)?
+    let rc = checkout(plan.lock, plan.quiet, current.root, dest, clone, mut report)?
     if rc != 0 {
         std.sys.Stdio.eprintln("ketsuen: checkout failed; inspect the incomplete worktree at $dest")
         return rc
     }
-    let oid = line(dest, ["rev-parse", "--verify", "HEAD"])?
+    finish(current, dest, move target.head, include, clone, stats, mut report)?
+}
+
+priv fn finish(current: Checkout, dest: str, move head: str, include: bool, clone: bool, stats: bool, mut report: Report) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, Native, std.os.Libc }
+    fails { std.sys.IoError } {
     if include {
         try {
-            let _ = include_files(root, dest, false, clone, mut report)?
+            let _ = include_files(current.root, dest, false, clone, mut report)?
         } catch {
             std.sys.IoError { path, kind } => {
                 report.failed += 1
@@ -97,6 +111,6 @@ priv fn add(move plan: Add, stats: bool) -> u8
         }
     }
     if stats { print_stats(report) }
-    let zero = std.text.repeat("0", oid.len())
-    run(dest, ["-c", "core.hooksPath=$hooks", "hook", "run", "--ignore-missing", "post-checkout", "--", zero, oid, "1"])?
+    let zero = std.text.repeat("0", head.len())
+    run(dest, ["-c", "core.hooksPath=${current.hooks}", "hook", "run", "--ignore-missing", "post-checkout", "--", zero, move head, "1"])?
 }

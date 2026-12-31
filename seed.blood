@@ -7,6 +7,7 @@ priv struct Seed {
     priv name: view str
     priv oid: view str
     priv size: u64
+    priv mode: u32
 }
 
 priv fn compatible(dir: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
@@ -28,49 +29,59 @@ priv fn regular(header: str) -> bool {
     (header.starts_with("H 100644 ") || header.starts_with("H 100755 ")) && header.ends_with(" 0")
 }
 
-priv fn source_index(root: str) -> std.SecureMap<str, str>
-    needs { std.sys.Process, std.sys.Random } fails { std.sys.IoError } {
-    let entries = std.SecureMap.new<str, str>()?
-    let listing = query(root, ["ls-files", "-z", "-v", "--stage", "--", PLAIN])?
-    for row in listing.split_views("\0") {
-        let parts = std.text.split_once(row, "\t") catch { NotFound { .. } => continue }
-        if regular(parts.before) {
-            entries.insert(move parts.after, move parts.before)
-        }
-    }
-    entries
-}
-
 priv fn can_seed(ordinary: bool, same_entry: bool, safe: bool) -> bool {
     ordinary && same_entry && safe
 }
 
-priv fn stage_files(root: str, listing: str, temp: str) -> Vec<Seed> from { listing }
+priv fn stage_files(root: str, listing: str, temp: str, mut samples: Vec<u64>) -> Vec<Seed> from { listing }
     needs { std.sys.Process, std.sys.Fs, std.sys.Random, Native, std.os.Libc } fails { std.sys.IoError } {
-    let entries = source_index(root)?
+    let source = query(root, ["ls-files", "-z", "-v", "--stage", "--", PLAIN])?
+    let entries = source.split_views("\0")
+    let cursor: u64 = 0
+    let shared = std.SecureMap.new<str, u64>()?
     let staged: Vec<Seed> = []
     for row in listing.split_views("\0") {
         let split = row.find("\t") catch { NotFound { .. } => continue }
         let name: view str = row[split + 1..]
         let header = row[0..split]
-        let .Some(entry) = entries.get_view_str(name) else { continue }
-        if !can_seed(regular(header), entry == header, safe_name(name)) { continue }
-        if !(parents(root, name, false) ?? false) || !is_file(at(root, name)) { continue }
+        while cursor < entries.len() {
+            let item = entries[cursor]
+            let tab = item.find("\t") catch { NotFound { .. } => break }
+            if item[tab + 1..] >= name { break }
+            cursor += 1
+        }
+        if cursor >= entries.len() || !can_seed(regular(header), entries[cursor] == row, safe_name(name)) { continue }
+        if !(parents(root, name, false) ?? false) { continue }
         let mode: u32 = if header.starts_with("H 100755 ") { 511 } else { 438 }
+        let oid: view str = row[9..split - 2]
+        if shared.get_view_str(header) is .Some(index) {
+            samples.push(index)
+            staged.push(Seed { name, oid, size: staged[index].size, mode })
+            continue
+        }
         let path = at(temp, "${staged.len()}")
-        if !clone_file(at(root, name), path, mode, true)? {
+        if !(clone_file(at(root, name), path, mode, true) ?? false) {
             if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
             continue
         }
-        staged.push(Seed { name, oid: row[9..split - 2], size: std.sys.Fs.lstat(path)?.len })
+        let size = std.sys.Fs.lstat(path)?.len
+        if size >= 65536 { shared.insert(header.clone(), staged.len()) }
+        samples.push(staged.len())
+        staged.push(Seed { name, oid, size, mode })
     }
     staged
 }
 
-priv fn blob_ids(dest: str, folder: str, count: u64) -> Vec<str>
+priv fn blob_ids(dest: str, folder: str, samples: Vec<u64>) -> Vec<str>
     needs { std.sys.Process } fails { std.sys.IoError } {
     let names = std.bytes.Bytes.new()
-    for i in 0..count { names.push_str("$folder/$i\n") }
+    let count: u64 = 0
+    for i in 0..samples.len() {
+        if samples[i] == i {
+            names.push_str("$folder/$i\n")
+            count += 1
+        }
+    }
     let cmd = git_command(dest, ["hash-object", "--no-filters", "--stdin-paths"])
     let child = std.sys.spawn_stdin(cmd)?
     child.write_all(names.view_of()) catch {
@@ -95,13 +106,29 @@ priv fn seed(root: str, dest: str, mut report: Report)
     let temp = scratch(dest)?
     defer clear_scratch(temp)
     let listing = query(dest, ["ls-files", "-z", "-v", "--stage", "--", PLAIN])?
-    let staged = stage_files(root, listing, temp)?
+    let samples: Vec<u64> = []
+    let staged = stage_files(root, listing, temp, mut samples)?
     if staged.is_empty() { return }
     let folder = temp[dest.len() + 1..]
-    let ids = blob_ids(dest, folder, staged.len())?
+    let ids = blob_ids(dest, folder, samples)?
+    let accepted = Vec.filled<bool>(staged.len(), false)
+    let next: u64 = 0
     for i in 0..staged.len() {
         let file = staged[i]
-        if !verified(ids[i], file.oid) || !parents(dest, file.name, true)? { continue }
+        if samples[i] == i {
+            accepted[i] = verified(ids[next], file.oid)
+            next += 1
+        }
+    }
+    for n in 0..staged.len() {
+        let i = staged.len() - n - 1
+        let file = staged[i]
+        let sample = samples[i]
+        if !accepted[sample] || !parents(dest, file.name, true)? { continue }
+        if sample != i {
+            let source = at(temp, "$sample")
+            if !clone_file(source, at(temp, "$i"), file.mode, true)? { continue }
+        }
         if publish(at(temp, "$i"), at(dest, file.name))? {
             report.tracked += 1
             report.tracked_bytes += file.size

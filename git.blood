@@ -76,6 +76,29 @@ priv fn common_dir(dir: str) -> str needs { std.sys.Process } fails { std.sys.Io
     line(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?
 }
 
+priv struct Checkout {
+    priv root: str
+    priv common: str
+    priv hooks: str
+    priv head: str
+    priv admin: str
+}
+
+priv fn inspect(dir: str) -> Checkout needs { std.sys.Process } fails { std.sys.IoError } {
+    let text = query(dir, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
+        "--git-path", "hooks", "--absolute-git-dir", "--verify", "HEAD^{commit}"])?
+    let fields = text.lines()
+    if fields.len() != 5 || (fields[4].len() != 40 && fields[4].len() != 64) {
+        fail std.sys.io(.Invalid, "ambiguous worktree metadata")
+    }
+    let head = fields.pop() ?? ""
+    let admin = fields.pop() ?? ""
+    let hooks = fields.pop() ?? ""
+    let common = fields.pop() ?? ""
+    let root = fields.pop() ?? ""
+    Checkout { root, common, hooks, head, admin }
+}
+
 priv fn supported(version: str) -> bool {
     if !version.starts_with("git version ") { return false }
     let parts = version.split_views(".")
