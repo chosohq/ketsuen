@@ -52,14 +52,19 @@ priv fn check_blob(fd: std.os.Fd, file: Seed, size: u64, mut buffer: std.bytes.B
 }
 
 priv fn verify_fd(fd: std.os.Fd, file: Seed, mut buffer: std.bytes.Bytes) -> Option<std.sys.Stat>
-    needs { Native, std.os.Libc } fails { std.os.Errno } {
+    needs { Native, std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
     let raw = fd.fstat()?
     let info = std.sys.stat_meta(raw)
-    if file.batched && ((info.mode.to_u32() & 4095) != file.mode || !plain_metadata(fd.borrow().raw_fd(), raw)) { return .None }
-    if info.kind != .File || info.nlink != 1 || info.len == 0 || !check_blob(fd, file, info.len, mut buffer)? {
-        return .None
+    if info.kind != .File || info.nlink != 1 || info.len == 0 { return .None }
+    if file.batched {
+        if (info.mode & 3584) != 0 || !plain_metadata(fd.borrow().raw_fd(), raw) { return .None }
+        if (info.mode.to_u32() & 511) != file.mode {
+            std.sys.set_file_mode(fd, file.mode) catch { std.sys.IoError { .. } => return .None }
+            info = std.sys.stat_meta(fd.fstat()?)
+            if (info.mode.to_u32() & 4095) != file.mode { return .None }
+        }
     }
-    if info != std.sys.stat_meta(fd.fstat()?) { return .None }
+    if !check_blob(fd, file, info.len, mut buffer)? || info != std.sys.stat_meta(fd.fstat()?) { return .None }
     .Some(info)
 }
 
