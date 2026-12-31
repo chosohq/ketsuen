@@ -1,5 +1,9 @@
 namespace ketsuen
 
+priv linear struct Sha1State {
+    priv raw: u64
+}
+
 @repr(C)
 @derive(Copy)
 priv struct Extents {
@@ -9,14 +13,31 @@ priv struct Extents {
     priv length: i64
 }
 
-priv extern service Native {
+priv shareable extern service Native {
+    @target(os: "linux", os: "macos")
+    fn sha1_new() -> u64 = "ketsuen_sha1_new"
+    @target(os: "linux", os: "macos")
+    fn sha1_free(state: u64) = "ketsuen_sha1_free"
+    @target(os: "linux", os: "macos")
+    fn sha1_update(state: u64, bytes: [u8]) = "ketsuen_sha1_update"
+    @target(os: "linux", os: "macos")
+    fn sha1_finish(state: u64, @ptr mut digest: [u8]) -> i32 = "ketsuen_sha1_finish"
     @target(os: "linux")
     fn reflink(dst: i32, request: u64, src: i32) -> i32 = "ioctl"
+    @target(os: "linux")
+    fn rename_linux(old_dir: i32, from: std.ffi.CStr, new_dir: i32, to: std.ffi.CStr, flags: u32) -> i32 = "renameat2"
+    @target(os: "macos")
+    fn rename_mac(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 = "renamex_np"
     @target(os: "macos")
     fn attributes(fd: i32, names: u64, size: u64, options: i32) -> i64 = "flistxattr"
     @target(os: "windows")
     fn duplicate(dst: u64, code: u32, input: Extents, size: u32, output: u64, capacity: u32,
         mut returned: u32, overlapped: u64) -> i32 = "DeviceIoControl"
+}
+
+priv fn free_sha1(move state: Sha1State) needs { Native } {
+    let Sha1State { raw } = move state
+    if std.os.target() is .Linux | .MacOs { Native.sha1_free(raw) }
 }
 
 priv fn clone_blocks(src: std.os.Fd, dst: std.os.Fd, size: u64) -> bool
@@ -53,26 +74,40 @@ priv fn clone_file(from: str, to: str, mode: u32, tracked: bool) -> bool
         let cloned = std.os.clone_file_fd_to_path(src, to) catch {
             std.os.Errno { code } => fail std.sys.io_of(code, to),
         }
-        if cloned && tracked { apply_checkout_mode(to, mode)? }
+        if cloned && tracked && (info.mode.to_u32() & 511) != mode {
+            let fd = std.sys.Fs.open(to, .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, mode)?
+        }
         return cloned
     }
     let new_mode = if tracked { mode } else { info.mode.to_u32() & 511 }
     let dst = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .ReadWriteCreateNew, new_mode)?
     defer std.sys.Fs.close_quiet(move dst)
     let done = clone_blocks(src, dst, info.len)?
-    if done && !tracked {
+    if done && (!tracked || std.os.target() is .Linux) {
         std.sys.Fs.set_times_fd(dst, .Omit, .At { value: info.modified })?
     }
     done
 }
 
-priv fn apply_checkout_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn checkout_mode(path: str, mode: u32) -> u32 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.os.target() is .MacOs) { return mode }
     let sample = std.sys.AtomicFile.create(path, mode)?
     defer std.sys.AtomicFile.abort(move sample)
-    let actual = std.sys.Fs.stat_os(sample.temp_path())?.mode.to_u32() & 511
-    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
-    defer std.sys.Fs.close_quiet(move fd)
-    std.sys.set_file_mode(fd, actual)?
+    std.sys.Fs.stat_os(sample.temp_path())?.mode.to_u32() & 511
+}
+
+priv fn move_new(from: str, to: str) -> bool needs { Native } {
+    provide { std.mem.Arena } {
+        let src = std.ffi.CStr.from_str(from) ?? return false
+        let dst = std.ffi.CStr.from_str(to) ?? return false
+        if std.os.target() is .Linux {
+            return Native.rename_linux(std.os.AT_FDCWD, src, std.os.AT_FDCWD, dst, std.os.RENAME_NOREPLACE) == 0
+        }
+        if std.os.target() is .MacOs { return Native.rename_mac(src, dst, std.os.RENAME_EXCL) == 0 }
+        false
+    }
 }
 
 priv fn scratch(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {

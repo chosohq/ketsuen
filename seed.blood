@@ -1,13 +1,16 @@
 namespace ketsuen
 
 priv const PLAIN: str = ":(attr:!filter !ident !working-tree-encoding !eol !crlf !text)"
+priv const LF: str = ":(attr:!filter !ident !working-tree-encoding eol=lf !crlf)"
 
 @derive(Copy)
 priv struct Seed {
     priv name: view str
     priv oid: view str
-    priv size: u64
     priv mode: u32
+    priv executable: bool
+    priv sample: u64
+    priv lf: bool
 }
 
 priv fn compatible(dir: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
@@ -33,13 +36,28 @@ priv fn can_seed(ordinary: bool, same_entry: bool, safe: bool) -> bool {
     ordinary && same_entry && safe
 }
 
-priv fn stage_files(root: str, listing: str, temp: str, mut samples: Vec<u64>) -> Vec<Seed> from { listing }
-    needs { std.sys.Process, std.sys.Fs, std.sys.Random, Native, std.os.Libc } fails { std.sys.IoError } {
-    let source = query(root, ["ls-files", "-z", "-v", "--stage", "--", PLAIN])?
+priv fn verified(actual: str, expected: str) -> bool {
+    (expected.len() == 40 || expected.len() == 64) && actual == expected
+}
+
+priv fn candidates(dir: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { return query(dir, ["ls-files", "-z", "-v", "--stage", "--", PLAIN])? }
+    query(dir, ["ls-files", "-z", "-v", "--stage", "--", PLAIN, LF])?
+}
+
+priv fn plan_files(root: str, target: Checkout, listing: str, temp: str) -> Vec<Seed> from { listing }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let source = candidates(root)?
     let entries = source.split_views("\0")
+    let text = query(target.root, ["ls-files", "-z", "--", LF])?
+    let normalized = text.split_views("\0")
+    let line: u64 = 0
     let cursor: u64 = 0
     let shared = std.SecureMap.new<str, u64>()?
-    let staged: Vec<Seed> = []
+    let files: Vec<Seed> = []
+    let plain = checkout_mode(at(temp, "plain"), 438)?
+    let exec = checkout_mode(at(temp, "exec"), 511)?
+    let previous: view str = ""
     for row in listing.split_views("\0") {
         let split = row.find("\t") catch { NotFound { .. } => continue }
         let name: view str = row[split + 1..]
@@ -50,38 +68,36 @@ priv fn stage_files(root: str, listing: str, temp: str, mut samples: Vec<u64>) -
             if item[tab + 1..] >= name { break }
             cursor += 1
         }
-        if cursor >= entries.len() || !can_seed(regular(header), entries[cursor] == row, safe_name(name)) { continue }
-        if !(parents(root, name, false) ?? false) { continue }
-        let mode: u32 = if header.starts_with("H 100755 ") { 511 } else { 438 }
+        if cursor >= entries.len() || !can_seed(regular(header), entries[cursor] == row, safe_name(name))
+            || name.contains("\n") || name.contains("\r") || (split != 51 && split != 75) { continue }
+        let parent: view str = name[0..(std.text.rfind(name, "/") ?? 0)]
+        if parent != previous {
+            if !(parents(root, name, false) ?? false) || !parents(temp, name, true)? { continue }
+            previous = parent
+        }
+        let executable = header.starts_with("H 100755 ")
+        let mode = if executable { exec } else { plain }
         let oid: view str = row[9..split - 2]
-        if shared.get_view_str(header) is .Some(index) {
-            samples.push(index)
-            staged.push(Seed { name, oid, size: staged[index].size, mode })
-            continue
-        }
-        let path = at(temp, "${staged.len()}")
-        if !(clone_file(at(root, name), path, mode, true) ?? false) {
-            if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
-            continue
-        }
-        let size = std.sys.Fs.lstat(path)?.len
-        if size >= 65536 { shared.insert(header.clone(), staged.len()) }
-        samples.push(staged.len())
-        staged.push(Seed { name, oid, size, mode })
+        while line < normalized.len() && normalized[line] < name { line += 1 }
+        let lf = line < normalized.len() && normalized[line] == name
+        let sample = if lf { files.len() } else { shared.get_view_str(header) ?? files.len() }
+        if !lf && sample == files.len() { shared.insert(header.clone(), sample) }
+        files.push(Seed { name, oid, mode, executable, sample, lf })
     }
-    staged
+    files
 }
 
-priv fn blob_ids(dest: str, folder: str, samples: Vec<u64>) -> Vec<str>
+priv fn verify_windows(dest: str, temp: str, files: Vec<Seed>, mut staged: Vec<Option<std.sys.Stat>>)
     needs { std.sys.Process } fails { std.sys.IoError } {
+    let folder = temp[dest.len() + 1..]
     let names = std.bytes.Bytes.new()
-    let count: u64 = 0
-    for i in 0..samples.len() {
-        if samples[i] == i {
-            names.push_str("$folder/$i\n")
-            count += 1
-        }
+    let batch: Vec<u64> = []
+    for i in 0..files.len() {
+        if staged[i].is_none() { continue }
+        batch.push(i)
+        names.push_str("$folder/${files[i].name}\n")
     }
+    if batch.is_empty() { return }
     let cmd = git_command(dest, ["hash-object", "--no-filters", "--stdin-paths"])
     let child = std.sys.spawn_stdin(cmd)?
     child.write_all(names.view_of()) catch {
@@ -92,53 +108,76 @@ priv fn blob_ids(dest: str, folder: str, samples: Vec<u64>) -> Vec<str>
     }
     let result = std.sys.PipeChild.close(move child)?
     let ids = result.stdout.lines()
-    if exit_code(result.status) != 0 || ids.len() != count {
+    if exit_code(result.status) != 0 || ids.len() != batch.len() {
         fail std.sys.io(.Invalid, "git hash-object: ${result.stderr.trim()}")
     }
-    ids
+    for n in 0..batch.len() {
+        let i = batch[n]
+        if !verified(ids[n], files[i].oid) { staged[i] = .None }
+    }
 }
 
-priv fn seed(root: str, dest: str, mut report: Report)
-    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, Native, std.os.Libc }
+priv fn publish_tree(temp: str, dest: str) needs { std.sys.Fs, Native } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(temp)? {
+        let from = at(temp, entry.name)
+        let to = at(dest, entry.name)
+        if !move_new(from, to) { fail std.sys.io(.Invalid, "cannot exclusively install $to") }
+    }
+}
+
+priv fn seed(root: str, target: Checkout, mut report: Report)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, Native, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError } {
+    let dest = target.root
     if !compatible(root)? || !compatible(dest)? { return }
     let _ = query(dest, ["read-tree", "HEAD"])?
+    let index = at(target.admin, "index")
+    let original = std.sys.Fs.lstat(index)?
     let temp = scratch(dest)?
     defer clear_scratch(temp)
-    let listing = query(dest, ["ls-files", "-z", "-v", "--stage", "--", PLAIN])?
-    let samples: Vec<u64> = []
-    let staged = stage_files(root, listing, temp, mut samples)?
-    if staged.is_empty() { return }
-    let folder = temp[dest.len() + 1..]
-    let ids = blob_ids(dest, folder, samples)?
-    let accepted = Vec.filled<bool>(staged.len(), false)
-    let next: u64 = 0
-    for i in 0..staged.len() {
-        let file = staged[i]
-        if samples[i] == i {
-            accepted[i] = verified(ids[next], file.oid)
-            next += 1
+    let listing = candidates(dest)?
+    let files = plan_files(root, target, listing, temp)?
+    if files.is_empty() { return }
+    let staged = stage_files(root, temp, files)
+    if std.os.target() is .Windows { verify_windows(dest, temp, files, mut staged)? }
+    for i in 0..files.len() {
+        let file = files[i]
+        if file.sample == i {
+            let path = at(temp, file.name)
+            if staged[i].is_none() {
+                if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+            } else if staged[i] != .Some(std.sys.Fs.lstat(path)?) {
+                fail std.sys.io(.Invalid, "clone changed during verification: ${file.name}")
+            }
+        } else if staged[file.sample].is_some() {
+            let source = at(temp, files[file.sample].name)
+            let copy = at(temp, file.name)
+            if clone_file(source, copy, file.mode, true)? {
+                staged[i] = .Some(std.sys.Fs.lstat(copy)?)
+            } else if std.sys.Fs.exists(copy)? { std.sys.Fs.remove(copy)? }
         }
     }
-    for n in 0..staged.len() {
-        let i = staged.len() - n - 1
-        let file = staged[i]
-        let sample = samples[i]
-        if !accepted[sample] || !parents(dest, file.name, true)? { continue }
-        if sample != i {
-            let source = at(temp, "$sample")
-            if !clone_file(source, at(temp, "$i"), file.mode, true)? { continue }
+    if std.os.target() is .Windows {
+        for i in 0..files.len() {
+            let name = files[i].name
+            if staged[i].is_some() && (!parents(dest, name, true)? || !publish(at(temp, name), at(dest, name))?) {
+                fail std.sys.io(.Invalid, at(dest, name))
+            }
         }
-        if publish(at(temp, "$i"), at(dest, file.name))? {
+    } else {
+        publish_tree(temp, dest)?
+    }
+    for i in 0..files.len() {
+        if staged[i] is .Some(info) {
             report.tracked += 1
-            report.tracked_bytes += file.size
+            report.tracked_bytes += info.len
         }
     }
-    if report.tracked > 0 {
+    if report.tracked == 0 { return }
+    if !(std.os.target() is .Windows) {
+        report.stat_cache = install_cache(target, original, files, staged) ?? false
+    }
+    if !report.stat_cache {
         let _ = query(dest, ["update-index", "-q", "--ignore-missing", "--really-refresh"])?
     }
-}
-
-priv fn verified(actual: str, expected: str) -> bool {
-    (expected.len() == 40 || expected.len() == 64) && actual == expected
 }

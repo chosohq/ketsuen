@@ -13,13 +13,15 @@ priv fn invoke(repo: Fixture, dir: str, program: str, move args: Vec<str>) -> st
     cmd.cwd = dir.clone()
     let env: Vec<str> = []
     for (key, value) in std.sys.Env.vars() {
-        if !key.starts_with("GIT_") && !key.starts_with("KETSUEN_") {
+        if !key.starts_with("GIT_") && !key.starts_with("KETSUEN_") && !key.starts_with("SAP_") {
             env.push("$key=$value")
         }
     }
     env.push("GIT_CONFIG_GLOBAL=${repo.base}/empty")
     env.push("GIT_CONFIG_NOSYSTEM=1")
     env.push("KETSUEN_STATS=1")
+    env.push("SAP_NO_POOL=1")
+    env.push("SAP_TRACE=1")
     cmd.env = .Some(move env)
     std.sys.Process.run_status(cmd)?
 }
@@ -79,12 +81,29 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     std.sys.write_text("$src/change", "original")?
     std.sys.write_text("$src/.gitignore", ".env\ncache/\nother.local\n")?
     std.sys.write_text("$src/.worktreeinclude", ".env\ncache/\nnot-ignored\n")?
-    std.sys.write_text("$src/.gitattributes", "win text eol=crlf\n")?
+    std.sys.write_text("$src/.gitattributes", "win text eol=crlf\n*.md text eol=lf\nkeyword ident\n")?
     std.sys.write_text("$src/win", "hello\n")?
+    std.sys.write_text("$src/keyword", "$$Id$$\n")?
+    std.sys.Fs.make_dir_all("$src/dir/sub")?
+    std.sys.write_text("$src/dir/sub/clean.md", "normal\n")?
+    std.sys.write_text("$src/dir/sub/edited.md", "before\n")?
+    std.sys.write_text("$src/dir/sub/cr.md", "first\nsecond\n")?
+    std.sys.write_text("$src/empty", "")?
+    if !(std.os.target() is .Windows) {
+        std.sys.Fs.symlink("large", "$src/link")?
+        std.sys.write_text("$src/a\nb", "newline")?
+        let script = "$src/dir/exec"
+        std.sys.write_text(script, "executable\n")?
+        let fd = std.sys.Fs.open(script, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 493)?
+    }
     commit(repo, "original")?
     std.sys.write_text("$src/change", "committed")?
     commit(repo, "change")?
     std.sys.write_text("$src/change", "modified!")?
+    std.sys.write_text("$src/dir/sub/edited.md", "altered")?
+    std.sys.write_text("$src/dir/sub/cr.md", "first\r\nsecond\r\n")?
     overwrite("$src/large-copy", "different")?
     std.sys.write_text("$src/.env", "local-only")?
     std.sys.write_text("$src/other.local", "not opted in")?
@@ -94,11 +113,16 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     let diagnosis = cli(repo, ["doctor", "--json"])?
     std.sys.Stdio.write_out(diagnosis.stdout)?
     if require_clone { require(diagnosis.stdout.contains("\"clone\":true"), "clone probe failed")? }
+    let index_before = std.sys.Fs.read("$src/.git/index")?
     let added = cli(repo, ["add", "-q", "-b", "topic", "--lock", "--reason", "keep me", "../feature 日本語"])?
+    require(index_before == std.sys.Fs.read("$src/.git/index")?, "source index changed")?
     std.sys.Stdio.write_out(added.stderr)?
     require(added.stderr.contains("\"included\":2"), "ignored entries were not included")?
     if require_clone {
         require(!added.stderr.contains("\"tracked\":0") && added.stderr.contains("\"copied\":0"), "clone path not used")?
+        if !(std.os.target() is .Windows) {
+            require(added.stderr.contains("\"stat_cache\":true"), "private index fast path was not used")?
+        }
         if std.os.target() is .Linux {
             let extents = success(invoke(repo, dest, "filefrag", ["-v", "large"])?)?
             require(extents.stdout.contains("shared"), "no shared extent in tracked file")?
@@ -107,6 +131,18 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     require(std.sys.Fs.read_text("$dest/change")? == "committed", "dirty source leaked")?
     require(std.sys.Fs.read_text("$dest/large-copy")? == blob, "duplicate blob reused a dirty source")?
     require(std.sys.Fs.read_text("$dest/win")? == "hello\r\n", "checkout conversion lost")?
+    require(std.sys.Fs.read_text("$dest/keyword")?.starts_with("$$Id: "), "ident expansion lost")?
+    require(std.sys.Fs.read_text("$dest/dir/sub/clean.md")? == "normal\n", "clean LF text changed")?
+    require(std.sys.Fs.read_text("$dest/dir/sub/edited.md")? == "before\n", "same-size LF edit leaked")?
+    require(std.sys.Fs.read_text("$dest/dir/sub/cr.md")? == "first\nsecond\n", "dirty CRLF bytes leaked")?
+    require(std.sys.Fs.lstat("$dest/empty")?.len == 0, "missing empty file")?
+    if !(std.os.target() is .Windows) {
+        require(std.sys.Fs.read_link("$dest/link")? == "large", "link target changed")?
+        require(std.sys.Fs.read_text("$dest/a\nb")? == "newline", "newline path lost")?
+        require(std.sys.Fs.lstat("$dest/dir/exec")?.mode & 64 != 0, "lost executable mode")?
+    }
+    require(git(repo, dest, ["write-tree"])? == git(repo, src, ["rev-parse", "HEAD^{tree}"])?, "index differs from commit")?
+    let _ = git(repo, dest, ["fsck", "--no-dangling"])?
     require(std.sys.Fs.read_text("$dest/.env")? == "local-only", "missing ignored file")?
     require(!std.sys.Fs.exists("$dest/not-ignored")? && !std.sys.Fs.exists("$dest/other.local")?, "extra file included")?
     require(git(repo, dest, ["status", "--porcelain"])?.is_empty(), "dirty checkout")?
@@ -114,6 +150,7 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     require(listing.contains("locked keep me") && cli(repo, ["list", "--porcelain", "-z"])?.stdout == listing, "worktree list or lock mismatch")?
     require(git(repo, dest, ["rev-parse", "ORIG_HEAD"])? == git(repo, src, ["rev-parse", "HEAD"])?, "wrong ORIG_HEAD")?
     overwrite("$dest/large", "changed")?
+    require(git(repo, dest, ["status", "--porcelain", "--untracked-files=no"])?.trim() == "M large", "missed a same-size edit")?
     require(std.sys.Fs.read_text("$dest/large-copy")? == blob, "duplicate entries share an inode")?
     overwrite("$dest/cache/nested/lib", "changed")?
     require(std.sys.Fs.read_text("$src/large")? == blob && std.sys.Fs.read_text("$src/cache/nested/lib")? == blob, "writes not isolated")?
@@ -204,8 +241,12 @@ priv fn check() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         let tmp = std.r#test.TempDir.new_in(root, "benchmark")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let repo = Fixture { cli: std.sys.Fs.resolve(binary)?, base: tmp.path(), source: tmp.join("source")? }
-        initialize(repo, "sha1")?
-        benchmark(repo)?
+        if args.contains("--pulumi") {
+            pulumi(repo)?
+        } else {
+            initialize(repo, "sha1")?
+            benchmark(repo)?
+        }
         return
     }
     let formats = ["sha1", "sha256"]

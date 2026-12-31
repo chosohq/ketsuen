@@ -1,5 +1,38 @@
 # Measuring checkout
 
+## Standard add on Pulumi
+
+This is the [14,811-file tree from Sap's demo](https://github.com/rtzll/sap/blob/3e2caaa6bcfe19b073f14c4839f543693f7c35f7/twig-results/README.md).
+The [Blood runner](../tools/pulumi.blood) creates an isolated local clone of
+the pinned commit. Each tool gets one warm-up and six timed checkouts,
+rotating order with warm filesystem caches. No standby, daemon or pool.
+Each command creates a fresh detached checkout. The second timer starts
+at the same instant and ends after the first clean tracked-file status.
+Each column is the median of its own samples.
+
+```sh
+export PATH="$PWD:$PATH" # git-ketsuen and git-coworktree must be on PATH
+export KETSUEN_TEST_DIR=/absolute/path/on/volume
+export KETSUEN_PULUMI="$KETSUEN_TEST_DIR/input"
+git init -q "$KETSUEN_PULUMI"
+git -C "$KETSUEN_PULUMI" fetch --depth=1 https://github.com/pulumi/docs.git 430261138aa08539cd598b9269bfe8f82fd49b78
+git -C "$KETSUEN_PULUMI" update-ref --no-deref HEAD FETCH_HEAD
+cd tools
+blood --frozen run -- --benchmark --pulumi
+```
+
+Use a new `input` directory. The harness invokes `git worktree add`,
+`git coworktree add` and `git ketsuen add` with `--detach ../review HEAD`.
+If present, `git-sap` runs via `git sap new` with `SAP_NO_POOL=1` and
+`git-ketsuen-start` runs via `git ketsuen-start add`. The latter is the
+release build before this optimization, [2ea9fb6](https://github.com/chosohq/ketsuen/commit/2ea9fb6ef3251d51cb7184ea5732cccc31a6fabf7f4aec590de7093e461b99a6).
+All run `git status --porcelain --untracked-files=no` immediately after
+creation. Then the harness checks the index tree, commit, file modes,
+bytes and distinct source/destination file identities before removal.
+This is a latency comparison, not a disk-space benchmark.
+
+## Synthetic fixtures
+
 Build the release executable with `bash scripts/check`. For an optional
 third baseline, install `git-coworktree` on PATH. Use a writable test volume
 with at least 512 MiB free. From the repository:
@@ -20,12 +53,15 @@ file to give each a distinct blob. `--small` uses only 4,096 small files.
 least 5 GiB free. The runner rotates the programs' order, warms each once,
 times seven detached checkouts at HEAD and reports the median. It measures
 both the command and the interval from command start through the first
-clean `git status --porcelain`. Removal is outside the timed interval.
+clean `git status --porcelain --untracked-files=no`. Removal is outside the timed interval.
 There are no includes, so all programs produce the same checkout.
 
-## Prepared versus on-demand checkout
+## Historical: before optimizing add
 
-**Only prebuilt handoff crossed 100×, and only on the 2 GiB fixture.**
+The measurements below predate the parallel verifier and private stat
+cache. They used `git status --porcelain` including untracked files.
+The optional standby comparison now requires `--standby`.
+
 `take` moved a clean, detached worktree in 14.96 ms versus 2,873.48 ms for
 an upstream `add` (192×). Through first status it was 20.16 ms versus
 3,640.10 ms (181×). This compares wait time when a standby already exists,
@@ -94,7 +130,7 @@ prepare 12067107 12258345 12748751 12958519 13666654 14057596 16692063
 
 </details>
 
-## Initial Linux measurement
+### Initial Linux measurement
 
 Linux x86-64, two CPUs, XFS `reflink=1` on a loop image, Git 2.56.1,
 Blood 0.0.28 release with `BLOOD_CPU=generic`, upstream

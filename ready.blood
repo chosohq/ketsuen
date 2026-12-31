@@ -5,7 +5,7 @@ priv fn ready_for_use(expected: str, actual: str, detached: bool, clean: bool, a
 }
 
 priv fn prepare(args: Vec<str>) -> u8
-    needs { Native, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Stdio }
+    needs { Native, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError } {
     if args.len() != 1 || args[0].is_empty() { return usage_error("prepare <standby-path>") }
     if redirected() || !supported(line("", ["version"])?) {
@@ -18,13 +18,13 @@ priv fn prepare(args: Vec<str>) -> u8
         "--reason=initializing", "--", path.clone(), source.head.clone()])?
     if created != 0 { return created }
     let dest = linked_root(source.root, path)?
+    let target = inspect(dest)?
     let clone = can_clone(source.root, dest) ?? false
     let report = Report {}
-    let code = checkout(false, true, source.root, dest, clone, mut report)?
+    let code = checkout(false, true, source.root, target, clone, mut report)?
     if code != 0 { return code }
     let _ = query(dest, ["update-index", "--force-write-index"])?
-    let admin = line(dest, ["rev-parse", "--absolute-git-dir"])?
-    let marker = at(admin, "ketsuen-ready")
+    let marker = at(target.admin, "ketsuen-ready")
     let fd = std.sys.Fs.open(marker, .CreateNew)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, source.head)?

@@ -17,7 +17,14 @@ belongs in the checkout. Ketsuen adds an on-disk clone probe, optional JSON
 statistics and a previewable, resumable way to bring along ignored files,
 including on Windows. It never installs a hook or changes Git configuration.
 
-## Have a checkout ready before you need it
+## On-demand checkout
+
+`git ketsuen add` needs no standby, daemon or background preparation. It
+verifies files during creation, not on the next `git status`. See the
+[release measurements](docs/benchmark.md) for both command time and time
+through the first clean status.
+
+### Optional standby
 
 For a large repository or the next agent session, move the expensive part
 off the critical path:
@@ -55,10 +62,14 @@ Git discovers the executable by its `git-` prefix. No Blood runtime is needed.
 
 To build from source, install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
 and its native build prerequisites. Git 2.36 or newer is recommended.
+On Linux and macOS, Rust 1.87+ and Cargo build the pinned
+[sha1dc](https://crates.io/crates/sha1dc/0.1.5) static library and its
+[C ABI adapter](native/abi.rs). They aren't needed to run the binary.
 
 ```sh
 git clone https://github.com/chosohq/ketsuen
 cd ketsuen
+cargo build --locked --release --manifest-path native/Cargo.toml --target-dir native/target
 blood pkg fetch
 blood --frozen build --release -o git-ketsuen
 mkdir -p "$HOME/.local/bin"
@@ -141,7 +152,8 @@ KETSUEN_STATS=1 git ketsuen add --detach ../review HEAD~1
 ```
 
 Statistics go to stderr. `tracked` and `tracked_bytes` count verified clones
-placed **before** Git's final checkout; `included` counts ignored files
+placed **before** Git's final checkout. `stat_cache` reports whether Git
+accepted the verified clone metadata. `included` counts ignored files
 placed, `copied` and `copied_bytes` count the copy fallback, and `skipped`
 and `failed` cover include conflicts and errors. These are logical bytes,
 not disk savings. A managed add warns on include failures and keeps the
@@ -151,23 +163,31 @@ checkout. Standalone `include` returns a failure status on errors.
 
 1. Ask Git to register a locked worktree without checkout. Preserve a
    requested `--lock` and `--reason`.
-2. Let Git read the target tree. Walk the two sorted listings together,
-   matching ordinary index entries by path,
-   mode, stage and object ID. Exclude paths with checkout transformations,
-   and skip seeding for sparse checkouts and incompatible settings.
-3. Clone candidates into a private staging directory. Ask Git to hash the
-   **cloned bytes** in one batch without filters. Only publish exact matches.
-   For repeated blobs of at least 64 KiB with identical modes, verify one
-   private sample and reflink that sample separately for each path. If the
-   sample doesn't match, Git writes the group. No two paths share an inode.
-4. Let Git refresh the index and complete `reset --hard` **in the newly
+2. Let Git read the target tree. Walk two sorted listings together,
+   matching ordinary entries by path, mode, stage and object ID. Skip
+   sparse checkouts, incompatible settings and transformed paths. On Unix,
+   `eol=lf` paths without other transformations also qualify if no chunk
+   contains a carriage return.
+3. Clone candidates into a private tree. Bounded Blood workers hash the
+   **cloned bytes** as Git blobs and check metadata before and after reading.
+   Unix uses hardware-accelerated SHA-1 with collision detection when
+   available and Blood's standard SHA-256. Windows batches hashes through
+   Git. Repeated plain blobs of the same mode can reuse one verified sample
+   by reflinking it to distinct inodes. Git writes rejected files.
+4. Publish verified top-level entries with no-replace renames on Unix.
+   Supply a private v2 stat cache to Git. Git merges it with the target,
+   writes the complete index and checks the staged tree against `HEAD`.
+   Install only that Git-written result under `index.lock` if the original
+   destination index hasn't changed. Windows and cache misses use Git's
+   ordinary refresh instead.
+5. Let Git complete `reset --hard` **in the newly
    created worktree only**. Release the temporary lock, apply includes and
    run the source repository's `post-checkout` hook once.
 
 Other Git worktree commands run as-is. Unrecognized or abbreviated `add`
 options, `--orphan`, `--no-checkout`, redirected Git directories or indexes,
 unborn HEAD and older Git versions go to Git without automatic includes.
-The managed path expects UTF-8 names and does not patch Git index bytes.
+The managed path expects UTF-8 names and never patches the source index.
 The extra index operations may trigger `post-index-change` more often than
 native Git. A failing `post-checkout` keeps the worktree and returns failure.
 

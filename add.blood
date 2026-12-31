@@ -41,12 +41,13 @@ priv fn release(root: str, dest: str, locked: bool)
     }
 }
 
-priv fn checkout(locked: bool, quiet: bool, root: str, dest: str, clone: bool, mut report: Report) -> u8
-    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, Native, std.os.Libc }
+priv fn checkout(locked: bool, quiet: bool, root: str, target: Checkout, clone: bool, mut report: Report) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, Native, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError } {
+    let dest = target.root
     defer release(root, dest, locked)
     if clone {
-        seed(root, dest, mut report) catch {
+        seed(root, target, mut report) catch {
             std.sys.IoError { path, kind } => {
                 std.sys.Stdio.eprintln("ketsuen: falling back to Git checkout: $path: ${kind.message()}")
             },
@@ -62,7 +63,7 @@ priv fn managed(clone: bool, include: bool, supported_git: bool, override_env: b
 }
 
 priv fn add(move plan: Add, stats: bool) -> u8
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, Native, std.os.Libc }
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, Native, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError } {
     if redirected() { return passthrough()? }
     let current = inspect("") catch {
@@ -89,7 +90,7 @@ priv fn add(move plan: Add, stats: bool) -> u8
     }
     let dest = target.root
     let report = Report {}
-    let rc = checkout(plan.lock, plan.quiet, current.root, dest, clone, mut report)?
+    let rc = checkout(plan.lock, plan.quiet, current.root, target, clone, mut report)?
     if rc != 0 {
         std.sys.Stdio.eprintln("ketsuen: checkout failed; inspect the incomplete worktree at $dest")
         return rc

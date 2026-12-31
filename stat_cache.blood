@@ -1,0 +1,100 @@
+namespace ketsuen
+
+priv fn cacheable(regular_file: bool, same_identity: bool, stable: bool, mode_matches: bool) -> bool {
+    regular_file && same_identity && stable && mode_matches
+}
+
+priv fn add_hint(mut data: std.bytes.Bytes, file: Seed, before: std.sys.Stat, raw: std.sys.CStat) -> bool {
+    let info = std.sys.stat_meta(raw)
+    let same = before.file_id().is_some() && before.file_id() == info.file_id()
+    let stable = info.len == before.len && info.modified == before.modified && info.mode == before.mode
+        && (file.name.contains("/") && info.changed == before.changed || !file.name.contains("/"))
+    if !cacheable(info.kind == .File && info.nlink == 1, same, stable, (info.mode & 64 != 0) == file.executable) {
+        return false
+    }
+    let start = data.len()
+    let changed = std.sys.stat_ctime(raw)
+    let modified = std.sys.stat_mtime(raw)
+    data.push_u32_be(changed.sec.to_u32())
+    data.push_u32_be(changed.nsec.to_u32())
+    data.push_u32_be(modified.sec.to_u32())
+    data.push_u32_be(modified.nsec.to_u32())
+    data.push_u32_be(info.dev.to_u32())
+    data.push_u32_be(info.inode.to_u32())
+    data.push_u32_be(if file.executable { 33261 } else { 33188 })
+    data.push_u32_be(std.sys.stat_uid(raw))
+    data.push_u32_be(std.sys.stat_gid(raw))
+    data.push_u32_be(info.len.to_u32())
+    let _ = data.push_hex_decoded(file.oid) ?? return false
+    data.push_u16_be(std.num.min(4095u64, file.name.len()).to_u16())
+    data.push_str(file.name)
+    for _ in 0..(8 - ((data.len() - start) % 8)) { data.push_byte(0) }
+    true
+}
+
+priv fn hint_file(target: Checkout, files: Vec<Seed>, staged: Vec<Option<std.sys.Stat>>)
+    -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let data = std.bytes.Bytes.with_capacity(12 + files.len() * 128)
+    data.push_str("DIRC")
+    data.push_u32_be(2)
+    data.push_u32_be(0)
+    let count: u32 = 0
+    for i in 0..files.len() {
+        let file = files[i]
+        let .Some(before) = staged[i] else { continue }
+        let raw = std.os.lstat(at(target.root, file.name)) ?? return .None
+        if file.oid.len() != target.head.len() || !add_hint(mut data, file, before, raw) { return .None }
+        count += 1
+    }
+    data.put_u32_be(8, count)
+    if target.head.len() == 40 {
+        let digest = std.crypto.sha1(data.view_of())
+        data.push_bytes(digest)
+    } else {
+        let digest = std.crypto.sha256(data.view_of())
+        data.push_bytes(digest)
+    }
+    .Some(move data)
+}
+
+priv fn with_index(root: str, path: str, args: Vec<str>) -> bool
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let words: Vec<std.bytes.Bytes> = []
+    for arg in args {
+        let word = std.bytes.Bytes.new()
+        word.push_str(arg)
+        words.push(move word)
+    }
+    let cmd = std.sys.RawCommand.new(move words)
+    cmd.in_dir(root)
+    let env = std.sys.EnvMap.set(std.sys.Env.snapshot(), "GIT_INDEX_FILE", path) ?? return false
+    cmd.env = .Some(move env)
+    let result = std.sys.run_bytes_batch([move cmd], 1)?
+    result[0].spawn.is_none() && exit_code(result[0].status) == 0
+}
+
+priv fn install_cache(target: Checkout, original: std.sys.Stat, files: Vec<Seed>,
+    staged: Vec<Option<std.sys.Stat>>) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    let .Some(data) = hint_file(target, files, staged) else { return false }
+    let temp = scratch(target.admin)?
+    defer clear_scratch(temp)
+    let input = at(temp, "stat")
+    let output = at(temp, "index")
+    std.sys.Fs.write_atomic(input, data.view_of())?
+    if !with_index(target.root, input, ["git", "-c", "core.splitIndex=false", "read-tree", "-m",
+        "--index-output=$output", target.head.clone()])?
+        || !with_index(target.root, output, ["git", "diff-index", "--quiet", "--cached", "HEAD", "--"])? {
+        return false
+    }
+    let index = at(target.admin, "index")
+    let lock = "$index.lock"
+    let fd = std.sys.Fs.open(lock, .CreateNew)?
+    defer std.os.unlink_quiet(lock)
+    defer std.sys.Fs.close_quiet(move fd)
+    if original.kind != .File || original.file_id().is_none() || original != std.sys.Fs.lstat(index)? {
+        return false
+    }
+    std.sys.Fs.rename(output, index)?
+    true
+}

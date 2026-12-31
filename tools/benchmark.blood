@@ -15,7 +15,7 @@ priv fn measure(repo: Fixture, program: str) -> (u64, u64, u64)
     let executable = if program == "take" { repo.cli } else { program }
     let output = success(invoke(repo, repo.source, executable, move args)?)?
     let elapsed = std.perf.now_ns() - start
-    let status = git(repo, "${repo.base}/bench", ["status", "--porcelain"])?
+    let status = git(repo, "${repo.base}/bench", ["status", "--porcelain", "--untracked-files=no"])?
     let ready = std.perf.now_ns() - start
     require(status.is_empty(), "benchmark checkout is not clean")?
     if program == repo.cli && output.stderr.contains("falling back") {
@@ -44,7 +44,8 @@ priv fn benchmark(repo: Fixture)
     commit(repo, "checkout benchmark")?
     let diagnosis = cli(repo, ["doctor", "--json"])?
     std.sys.Stdio.write_out(diagnosis.stdout)?
-    let programs: Vec<str> = ["git", repo.cli.clone(), "take"]
+    let programs: Vec<str> = ["git", repo.cli.clone()]
+    if std.os.args().contains("--standby") { programs.push("take") }
     if std.sys.which("git-coworktree", .BinaryOnly) is .Some(path) { programs.push(move path) }
     let samples = Vec.filled<Vec<u64>>(programs.len(), [])
     let totals = Vec.filled<Vec<u64>>(programs.len(), [])
@@ -61,7 +62,7 @@ priv fn benchmark(repo: Fixture)
         }
     }
     setup.sort()
-    std.sys.Stdio.write_out("prepare: ${setup[3]} μs ${std.json.encode(setup)}\n")?
+    if !setup.is_empty() { std.sys.Stdio.write_out("prepare: ${setup[3]} μs ${std.json.encode(setup)}\n")? }
     for i in 0..programs.len() {
         samples[i].sort()
         totals[i].sort()

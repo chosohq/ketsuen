@@ -1,0 +1,85 @@
+namespace ketsuen.tools
+
+priv const PULUMI_COMMIT: str = "430261138aa08539cd598b9269bfe8f82fd49b78"
+priv const PULUMI_TREE: str = "56771086e70ddbd601b405740afddc2b7a42510a"
+
+priv fn check_files(source: str, dest: str, names: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let left = std.bytes.Bytes.new()
+    let right = std.bytes.Bytes.new()
+    let count: u64 = 0
+    let bytes: u64 = 0
+    for name in names.split_views("\0") {
+        if name.is_empty() { continue }
+        let a = "$source/$name"
+        let b = "$dest/$name"
+        let original = std.sys.Fs.lstat(a)?
+        let copy = std.sys.Fs.lstat(b)?
+        require(original.kind == .File && copy.kind == .File && original.len == copy.len
+            && original.file_id() != copy.file_id() && (original.mode & 73) == (copy.mode & 73), b)?
+        left.clear()
+        right.clear()
+        std.sys.Fs.read_into(a, mut left)?
+        std.sys.Fs.read_into(b, mut right)?
+        require(std.bytes.eq(left.view_of(), right.view_of()), "content differs: $name")?
+        bytes += copy.len
+        count += 1
+    }
+    require(count == 14811 && bytes == 1255510318, "unexpected Pulumi checkout")?
+}
+
+priv fn time_add(repo: Fixture, program: str, names: str, round: u64) -> (u64, u64)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let dest = "${repo.base}/review"
+    let action = if program == "sap" { "new" } else { "add" }
+    let args: Vec<str> = [program.clone(), action, "--detach", "../review", "HEAD"]
+    let start = std.perf.now_ns()
+    let output = success(invoke(repo, repo.source, "git", move args)?)?
+    let elapsed = (std.perf.now_ns() - start) / 1000
+    let status = git(repo, dest, ["status", "--porcelain", "--untracked-files=no"])?
+    let ready = (std.perf.now_ns() - start) / 1000
+    std.sys.Stdio.write_out("round=$round $program add=$elapsed ready=$ready μs\n")?
+    if round == 0 { std.sys.Stdio.write_out(output.stderr)? }
+    if program == "ketsuen" {
+        require(output.stderr.contains("\"stat_cache\":true") && !output.stderr.contains("falling back"), output.stderr)?
+    }
+    if program == "sap" { require(output.stderr.contains("APFS:"), output.stderr)? }
+    require(status.is_empty(), "dirty checkout in $program")?
+    require(git(repo, dest, ["rev-parse", "HEAD"])?.trim() == PULUMI_COMMIT, "wrong commit")?
+    require(git(repo, dest, ["write-tree"])?.trim() == PULUMI_TREE, "wrong index tree")?
+    check_files(repo.source, dest, names)?
+    let _ = git(repo, repo.source, ["worktree", "remove", "../review"])?
+    (elapsed, ready)
+}
+
+priv fn pulumi(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let input = std.sys.Env.var("KETSUEN_PULUMI") ?? fail std.sys.io(.Invalid, "set KETSUEN_PULUMI to the local clone")
+    std.sys.write_text("${repo.base}/empty", "")?
+    let _ = git(repo, repo.base, ["clone", "-q", "--no-checkout", "--local", "--", input, "source"])?
+    let _ = git(repo, repo.source, ["checkout", "-q", "--detach", PULUMI_COMMIT])?
+    require(git(repo, repo.source, ["rev-parse", "HEAD^{tree}"])?.trim() == PULUMI_TREE, "wrong input tree")?
+    let names = git(repo, repo.source, ["ls-files", "-z"])?
+    let programs: Vec<str> = ["worktree", "coworktree", "ketsuen"]
+    if std.sys.which("git-sap", .BinaryOnly).is_some() { programs.push("sap") }
+    if std.sys.which("git-ketsuen-start", .BinaryOnly).is_some() { programs.push("ketsuen-start") }
+    let samples = Vec.filled<Vec<u64>>(programs.len(), [])
+    let totals = Vec.filled<Vec<u64>>(programs.len(), [])
+    for round in 0..7 {
+        for offset in 0..programs.len() {
+            let i = (round + offset) % programs.len()
+            let (elapsed, ready) = time_add(repo, programs[i], names, round)?
+            if round > 0 {
+                samples[i].push(elapsed)
+                totals[i].push(ready)
+            }
+        }
+    }
+    for i in 0..programs.len() {
+        samples[i].sort()
+        totals[i].sort()
+        let add = (samples[i][2] + samples[i][3]) / 2
+        let ready = (totals[i][2] + totals[i][3]) / 2
+        std.sys.Stdio.write_out("${programs[i]}: add $add μs ${std.json.encode(samples[i])}; with status $ready μs ${std.json.encode(totals[i])}\n")?
+    }
+    require(git(repo, repo.source, ["status", "--porcelain"])?.is_empty(), "source changed")?
+}

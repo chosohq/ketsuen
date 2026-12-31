@@ -3,7 +3,12 @@ Package {
     version: "0.1.0"
     toolchain: "0.0.28"
     entry: "ketsuen.main"
-    caps: [.Env, .Fs, .Process, .Stdio, .Random]
-    ffi: Ffi { symbols: ["ioctl", "DeviceIoControl", "flistxattr"] }
+    caps: [.Env, .Fs, .Process, .Stdio, .Random, .Scheduler]
+    ffi: Ffi {
+        symbols: ["ioctl", "DeviceIoControl", "flistxattr", "renameat2", "renamex_np",
+            "ketsuen_sha1_new", "ketsuen_sha1_free", "ketsuen_sha1_update", "ketsuen_sha1_finish"]
+        linux: Link { lib_dirs: ["native/target/release"], libs: ["ketsuen_sha1dc"] }
+        macos: Link { lib_dirs: ["native/target/release"], libs: ["ketsuen_sha1dc"] }
+    }
     test_deps: [Dep { name: "verify", source: .Blood }]
 }

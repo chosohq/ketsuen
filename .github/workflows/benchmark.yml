@@ -1,0 +1,56 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/benchmark.yml
+      - tools/pulumi.blood
+
+permissions:
+  contents: read
+
+jobs:
+  pulumi:
+    name: Pulumi on APFS
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned compiler and competitors
+        run: |
+          cd "$RUNNER_TEMP"
+          mkdir bin sdk
+          curl --retry 3 -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-macos-arm64.tar.gz -o blood.tar.gz
+          curl --retry 3 -fsSL https://github.com/rtzll/sap/releases/download/v0.3.0/git-sap-0.3.0-macos-arm64.tar.gz -o sap.tar.gz
+          curl --retry 3 -fsSL https://github.com/dwisiswant0/git-coworktree/releases/download/v0.1.1/git-coworktree_0.1.1_darwin_arm64.tar.gz -o upstream.tar.gz
+          echo '67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  blood.tar.gz' | shasum -a 256 -c -
+          echo '8c930cee53fb67433055468139284b5d2f8d366d5de73bf379a0abf3a7a2eac1  sap.tar.gz' | shasum -a 256 -c -
+          echo 'b5581a1e63358e6cc6624dfb03c006fd6427750a886ce310d678fcbf47d43b21  upstream.tar.gz' | shasum -a 256 -c -
+          tar -xzf blood.tar.gz -C sdk
+          tar -xzf sap.tar.gz -C bin --strip-components=2 git-sap-0.3.0-macos-arm64/bin/git-sap
+          tar -xzf upstream.tar.gz -C bin git-coworktree
+          echo "$PWD/sdk" >> "$GITHUB_PATH"
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
+      - name: Build the release and fetch the pinned tree
+        run: |
+          cargo build --locked --release --manifest-path native/Cargo.toml --target-dir native/target
+          blood pkg fetch
+          blood --frozen build --release -o git-ketsuen
+          cd "$RUNNER_TEMP"
+          sysctl -n machdep.cpu.brand_string hw.ncpu
+          sw_vers
+          git --version
+          git ketsuen doctor --json
+          git init -q input
+          git -C input fetch -q --depth=1 https://github.com/pulumi/docs.git 430261138aa08539cd598b9269bfe8f82fd49b78
+          git -C input update-ref --no-deref HEAD FETCH_HEAD
+      - name: Compare on-demand worktree creation through first status
+        working-directory: tools
+        run: KETSUEN_PULUMI="$RUNNER_TEMP/input" blood --frozen run -- --benchmark --pulumi

@@ -9,9 +9,11 @@ priv enum Rule {
     Path,
     Options,
     Handoff,
+    StatCache,
+    Conversion,
 }
 
-priv const RULES: [Rule; 7] = [.Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff]
+priv const RULES: [Rule; 9] = [.Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion]
 
 priv fn Rule.id(rule: Rule) -> str {
     match rule {
@@ -22,6 +24,8 @@ priv fn Rule.id(rule: Rule) -> str {
         .Path => "K05",
         .Options => "K06",
         .Handoff => "K07",
+        .StatCache => "K08",
+        .Conversion => "K09",
     }
 }
 
@@ -34,6 +38,8 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .Path => 16,
         .Options => 12,
         .Handoff => 16,
+        .StatCache => 16,
+        .Conversion => 8,
     }
 }
 
@@ -46,6 +52,8 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .Path => n < 4,
         .Options => n < 4,
         .Handoff => n == 15,
+        .StatCache => n == 15,
+        .Conversion => n != 5 && n != 7,
     }
 }
 
@@ -80,6 +88,11 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
             let expected = std.text.repeat("a", 40)
             let actual = std.text.repeat(if n & 1 != 0 { "a" } else { "b" }, 40)
             ready_for_use(expected, actual, n & 2 != 0, n & 4 != 0, n & 8 != 0)
+        },
+        .StatCache => cacheable(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0),
+        .Conversion => {
+            let chunks = ["", "hello\n", "a\r\nb", "end\r"]
+            unchanged_text(n & 1 != 0, chunks[n / 2])
         },
     }
 }
@@ -149,7 +162,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 7
+        assert proved == 9
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }

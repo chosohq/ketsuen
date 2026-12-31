@@ -26,12 +26,16 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K05 | [Relative names](../paths.blood) | 16 representative names including traversal, Git metadata, Windows separators and UTF-8 | 17 | 16 |
 | K06 | [Argument routing](../options.blood) | 12 representative option vectors, including explicit checkout exclusions and unknown flags | 13 | 12 |
 | K07 | [Standby handoff](../ready.blood) | All 16 combinations of matching commit, detached state, clean state and absent destination | 17 | 16 |
+| K08 | [Stat hint](../stat_cache.blood) | All combinations of regular single-link file, matching identity, stable metadata and matching executable bit | 17 | 16 |
+| K09 | [LF conversion](../blob.blood) | Plain and LF-attributed chunks, each empty, LF-only, CRLF or ending at a CR boundary | 9 | 8 |
 
-The seven graphs cover **117 states and 110 edges**. They prove the stated
+The nine graphs cover **143 states and 134 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
-Git supplies its actual hexadecimal object IDs. The policy does not implement
-or verify Git's hashing algorithms.
+Git supplies hexadecimal object IDs. The policy does not prove the digest
+libraries, FFI boundary, or Git index format. K08 models admission after
+content verification, never stat-only trust. K09 excludes CR even at the
+end of a buffer; Git handles any such LF-attributed file.
 
 ## Native behavior
 
@@ -43,11 +47,22 @@ relative `post-checkout` hook. It also exercises old revisions, CRLF
 conversion, dirty files, Unicode paths, locks, dry-run, retry and refusal to
 follow a symlink on Unix. A failing hook must leave the checkout intact.
 The runner overwrites one of two equal blobs in place and verifies that
-neither the other path nor the source changes. It checks that preparation
+neither the other path nor the source changes. It checks the destination's index
+tree against `HEAD`, runs `git fsck`, compares the source index byte for
+byte, and requires the next status to see the same-size edit. It exercises
+LF, CRLF and `ident` conversions, empty files and, on Unix, executable bits,
+symlinks and newlines in names. The clone-required Unix runs must actually
+install Git's stat cache in both object formats. It checks that preparation
 does not run `post-checkout` or include local files, `take` refuses a stale or dirty
 standby or an occupied destination, and a successful move uses fresh
 includes, runs the hook and consumes the standby once. K07 models the
 admission decision, not Git's status reporting or atomicity of the move.
+
+The [Pulumi runner](../tools/pulumi.blood) separately checks every measured
+checkout against an isolated reference: commit, index tree, clean tracked
+status, 14,811 file paths, modes, individual file IDs, and all 1,255,510,318
+bytes. Content comparisons, cleanup and the final source status run outside
+the timed creation and first status. See [the protocol](benchmark.md).
 
 On macOS the gate requires clone success. On both x86-64 and ARM64 Linux,
 CI runs a second pass on a reflink-enabled loop-mounted XFS volume and requires `filefrag` to report
