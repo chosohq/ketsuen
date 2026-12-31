@@ -38,7 +38,47 @@ Three constraints informed the implementation:
   records the actual filesystem, not just the OS label. No test changes
   security settings or formats the runner's disk.
 
-## Blood-only baseline on Pulumi
+## Blood-only checkout on Pulumi
+
+[fef8427](https://github.com/chosohq/ketsuen/commit/fef8427d24f4f0b5db9f995c7554823f4b840f63ed6aae9d50ed61357b35487b)
+includes the APFS scheduler and lock ownership checks. Compare the
+**median add / through first tracked status** in seconds within each row.
+The harness checks every tracked file outside the timer. Six timed
+rotations per program, after one warm-up each. No standby.
+
+| Host and volume | Git | git-coworktree 0.1.1 | Ketsuen |
+| --- | ---: | ---: | ---: |
+| Linux x64, loop XFS | 4.515 / 5.034 | 2.489 / 2.526 | **1.858 / 1.908** |
+| [Windows x64, NTFS](https://github.com/chosohq/ketsuen/actions/runs/53000141462/job/164104841213) | 10.216 / 10.380 | 10.570 / 10.758 | **6.484 / 6.783** |
+| [Windows ARM64, NTFS](https://github.com/chosohq/ketsuen/actions/runs/53000141462/job/164104840835) | 14.845 / 15.126 | 15.628 / 15.842 | **12.588 / 12.789** |
+
+Linux: two EPYC vCPUs, Git 2.56.1, Blood 0.0.28 release, generic CPU.
+The warm-up verified 14,782 clones. Windows: Git 2.56.1.windows.2,
+four logical processors (EPYC 9V45 and Cobalt 200), four Git checkout
+workers, 4 KiB NTFS clusters and no block cloning. Ketsuen beat upstream
+in all six Linux and x64 Windows rounds and four of six Windows ARM64
+rounds. Runner CPU and load changed since the baseline below. Do not
+attribute differences between runs to a macOS scheduling change.
+
+The [native fixtures on macOS 26](https://github.com/chosohq/ketsuen/actions/runs/53000141443/job/164103990363)
+passed, but GitHub did not allocate a macOS 26 benchmark runner. The
+[APFS comparison](https://github.com/chosohq/ketsuen/actions/workflows/benchmark.yml)
+now runs on macOS 15, the shared minimum for Ketsuen and Sap. Use the
+four results from the same job, including Sap's actual 0.3.0 release.
+
+<details>
+<summary>Linux Pulumi samples (μs), sorted independently: add / through status</summary>
+
+```text
+worktree      4252079 4400869 4450245 4579577 4658277 5015070 / 4512261 4819729 4872949 5194594 5377554 5704941
+coworktree    2299167 2449451 2473460 2503899 2738952 3207854 / 2329344 2486354 2508218 2544162 2773263 3250825
+ketsuen       1691885 1755073 1831883 1883560 1924943 1936796 / 1733512 1799919 1885229 1930060 1957654 1980293
+2b07efb       1933540 1962966 1964121 2082858 2121835 2203804 / 1973867 2000858 2001669 2121152 2163762 2254581
+```
+
+</details>
+
+## Before the APFS scheduler
 
 Before the APFS run scheduler, [9b96e3a](https://github.com/chosohq/ketsuen/commit/9b96e3a58380ab19276f6dae20acba17384c460897741270da4b9d554dd3438d)
 used Blood 0.0.28 release builds. Seconds, **median add / through first
