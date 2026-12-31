@@ -55,7 +55,7 @@ priv fn verify_fd(fd: std.os.Fd, file: Seed, mut buffer: std.bytes.Bytes) -> Opt
     needs { Native, std.os.Libc } fails { std.os.Errno } {
     let raw = fd.fstat()?
     let info = std.sys.stat_meta(raw)
-    if file.batched && ((info.mode.to_u32() & 4095) != file.mode || !plain_metadata(fd, raw)) { return .None }
+    if file.batched && ((info.mode.to_u32() & 4095) != file.mode || !plain_metadata(fd.borrow().raw_fd(), raw)) { return .None }
     if info.kind != .File || info.nlink != 1 || info.len == 0 || !check_blob(fd, file, info.len, mut buffer)? {
         return .None
     }
@@ -80,8 +80,8 @@ priv fn stage_one(root: str, temp: str, file: Seed, mut buffer: std.bytes.Bytes)
     }
     if !file.batched && !clone_file(from, to, file.mode, true)? { return .None }
     if std.os.target() is .Windows { return .Some(std.sys.Fs.lstat(to)?) }
-    let fd = std.sys.Fs.open(to, .ReadNonBlockNoFollow)?
-    defer std.sys.Fs.close_quiet(move fd)
+    let fd = std.os.open(to, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? return .None
+    defer std.os.close_quiet(move fd)
     verify_fd(fd, file, mut buffer) ?? .None
 }
 

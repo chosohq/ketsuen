@@ -1,5 +1,7 @@
 namespace ketsuen
 
+priv const NOFOLLOW_ANY: i32 = 0x20000000
+
 priv linear struct Sha1State {
     priv raw: u64
 }
@@ -40,11 +42,11 @@ priv fn free_sha1(move state: Sha1State) needs { Native } {
     if std.os.target() is .Linux | .MacOs { Native.sha1_free(raw) }
 }
 
-priv fn plain_metadata(fd: std.os.Fd, raw: std.sys.CStat) -> bool needs { Native } {
+priv fn plain_metadata(fd: i32, raw: std.sys.CStat) -> bool needs { Native } {
     if std.os.target() is .MacOs {
         if std.sys.stat_flags(raw) != 0 { return false }
         let names = [0u8; 64]
-        let n = Native.attributes(fd.borrow().raw_fd(), mut names, 0)
+        let n = Native.attributes(fd, mut names, 0)
         let system = "com.apple.provenance\0"
         return n == 0 || (n == system.len().to_i64() && std.bytes.eq(names[..system.len()], system))
     }
@@ -80,7 +82,7 @@ priv fn clone_file(from: str, to: str, mode: u32, tracked: bool) -> bool
     if info.kind != .File || info.len == 0 { return false }
     if std.os.target() is .MacOs {
         let raw = src.fstat() ?? return false
-        if (info.mode.to_u32() & 3584) != 0 || (tracked && !plain_metadata(src, raw)) {
+        if (info.mode.to_u32() & 3584) != 0 || (tracked && !plain_metadata(src.borrow().raw_fd(), raw)) {
             return false
         }
         let cloned = std.os.clone_file_fd_to_path(src, to) catch {

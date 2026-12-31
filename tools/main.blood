@@ -86,6 +86,8 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     std.sys.write_text("$src/keyword", "$$Id$$\n")?
     std.sys.Fs.make_dir_all("$src/dir/sub")?
     std.sys.Fs.make_dir_all("$src/group/deep")?
+    std.sys.Fs.make_dir_all("$src/group/deep-a")?
+    std.sys.write_text("$src/group/deep-a/only", "prefix ordering\n")?
     std.sys.Fs.make_dir_all("$src/mixed")?
     for i in 0..5 {
         std.sys.write_text("$src/group/deep/file-$i", "group $i\n")?
@@ -135,6 +137,7 @@ priv fn exercise(repo: Fixture, require_clone: bool)
         }
         if std.os.target() is .MacOs {
             require(!added.stderr.contains("\"batched\":0"), "APFS directory clone path not used")?
+            require(added.stderr.contains("\"batched\":8,"), "nested batch missed prefix siblings or kept dirty files")?
         }
         if std.os.target() is .Linux {
             let extents = success(invoke(repo, dest, "filefrag", ["-v", "large"])?)?

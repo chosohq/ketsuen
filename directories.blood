@@ -7,6 +7,10 @@ priv struct Group {
     priv prefix: u64
 }
 
+priv fn directory_name(files: Vec<Seed>, group: Group, start: u64) -> view str from { files } {
+    files[group.first].name[start..group.prefix - 1]
+}
+
 priv fn groups(files: Vec<Seed>, parent: Group) -> Vec<Group> {
     let result: Vec<Group> = []
     let start = parent.first
@@ -31,31 +35,35 @@ priv fn batch_candidate(count: u64, limit: u64, leaf: bool) -> bool {
 }
 
 priv fn exact_group(dir: str, files: Vec<Seed>, group: Group, mode: u32, source: bool, depth: u64) -> bool
-    needs { std.sys.Fs, std.os.Libc, Native } fails { std.sys.IoError } {
+    needs { std.os.Libc, Native } {
     if depth > 32 { return false }
-    let fd = std.os.open(dir, 0x20000000 | std.os.o_directory(), 0) ?? return false
-    defer std.os.close_quiet(move fd)
-    let raw = fd.fstat() ?? return false
-    if (std.sys.stat_mode(raw).to_u32() & 4095) != mode || !plain_metadata(fd, raw) { return false }
-    let listing = std.sys.Fs.list_lossless(dir)?
-    if !listing.invalid.is_empty() { return false }
+    let fd = std.os.open(dir, NOFOLLOW_ANY | std.os.o_directory(), 0) ?? return false
+    let handle = std.os.DirFd.from_raw(std.os.into_raw(move fd))
+    defer std.os.DirFd.close_quiet(move handle)
+    let raw = handle.borrow().fstat() ?? return false
+    if (std.sys.stat_mode(raw).to_u32() & 4095) != mode || !plain_metadata(handle.raw_fd(), raw) { return false }
+    let listing = handle.list_dir() ?? return false
+    if std.sys.stat_nlink(raw) != listing.len() + 2 { return false }
+    listing.sort_unstable_by({ a, b => std.text.cmp(a.name, b.name) })
     let children = groups(files, group)
+    children.sort_unstable_by({ a, b =>
+        std.text.cmp(directory_name(files, a, group.prefix), directory_name(files, b, group.prefix))
+    })
     let file = group.first
     let child: u64 = 0
-    for entry in listing.entries {
-        let path = at(dir, entry.name)
+    for entry in listing {
         if entry.kind == .Dir {
             if child >= children.len() { return false }
             let sub = children[child]
-            let expected = files[sub.first].name[group.prefix..sub.prefix - 1]
-            if entry.name != expected || !exact_group(path, files, sub, mode, source, depth + 1)? { return false }
+            let expected = directory_name(files, sub, group.prefix)
+            if entry.name != expected || !exact_group(at(dir, entry.name), files, sub, mode, source, depth + 1) { return false }
             child += 1
         } else {
             if entry.kind != .File { return false }
             while file < group.end && files[file].name[group.prefix..].contains("/") { file += 1 }
             if file >= group.end || entry.name != files[file].name[group.prefix..] { return false }
             if source {
-                let stat = std.os.lstat(path) ?? return false
+                let stat = handle.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) ?? return false
                 if std.sys.stat_flags(stat) != 0 || std.sys.stat_nlink(stat) != 1
                     || std.sys.stat_meta(stat).kind != .File { return false }
             }
@@ -68,19 +76,19 @@ priv fn exact_group(dir: str, files: Vec<Seed>, group: Group, mode: u32, source:
 
 priv fn try_group(root: str, temp: str, files: Vec<Seed>, group: Group, mode: u32, limit: u64) -> bool
     needs { Native, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
-    let prefix = files[group.first].name[..group.prefix - 1]
+    let prefix = directory_name(files, group, 0)
     let source = at(root, prefix)
     let stage = at(temp, prefix)
     if !real_dir(source)? { fail std.sys.io(.Invalid, "unsafe source directory: $prefix") }
-    let input = std.os.open(source, 0x20000000 | std.os.o_directory(), 0) catch {
+    let input = std.os.open(source, NOFOLLOW_ANY | std.os.o_directory(), 0) catch {
         std.os.Errno { code } => fail std.sys.io_of(code, source),
     }
     defer std.os.close_quiet(move input)
     let count = group.end - group.first
     if batch_candidate(count, limit, count > limit && groups(files, group).is_empty())
-        && exact_group(source, files, group, mode, true, 0)?
+        && exact_group(source, files, group, mode, true, 0)
         && (std.os.clone_file_fd_to_path(input, stage) ?? false) {
-        if !exact_group(stage, files, group, mode, false, 0)? {
+        if !exact_group(stage, files, group, mode, false, 0) {
             fail std.sys.io(.Invalid, "unexpected contents in cloned directory $prefix")
         }
         return true

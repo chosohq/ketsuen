@@ -67,7 +67,12 @@ status, 14,811 file paths, modes, individual file IDs, and all 1,255,510,318
 bytes. Content comparisons, cleanup and the final source status run outside
 the timed creation and first status. See [the protocol](benchmark.md).
 
-On macOS the gate requires clone success. On both x86-64 and ARM64 Linux,
+On macOS the gate requires clone success and checks the exact number of
+verified directory-clone members. The fixture has nested `deep` and `deep-a`
+siblings (Git's slash sorts after the hyphen), a same-size dirty member,
+a CRLF donor, and a mixed directory with private content and a symlink.
+The directory check requires APFS's child count as well as the names and
+kinds returned by the open directory descriptor. On both x86-64 and ARM64 Linux,
 CI runs a second pass on a reflink-enabled loop-mounted XFS volume and requires `filefrag` to report
 shared extents. To run that pass locally on an existing volume:
 

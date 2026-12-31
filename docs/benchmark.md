@@ -1,6 +1,73 @@
 # Measuring checkout
 
+## Ordinary add: Linux x86-64
+
+Medians in milliseconds, **add / through first clean tracked status**.
+No standby, background work or prebuilt checkout. These runs compare
+[5cc1d24](https://github.com/chosohq/ketsuen/commit/5cc1d249c37b1b874e2a34ed86627c95f4b34aee89cdde002309f3957c8b082b)
+with [git-coworktree 0.1.1](https://github.com/dwisiswant0/git-coworktree/commit/4f5e181061b3fc560f4df61ce510dbbea0a1c417)
+on two AMD EPYC vCPUs, loop-mounted XFS with reflinks, Git 2.56.1
+(native Git binaries first on PATH), Blood 0.0.28 release with
+`BLOOD_CPU=generic`, Rust 1.99.0 and sha1dc 0.1.5.
+
+| Workload | Git | git-coworktree | Ketsuen |
+| --- | ---: | ---: | ---: |
+| Pulumi, 14,811 paths | 5,635 / 5,928 | 3,126 / 3,168 | **2,827 / 2,891** |
+| 128 MiB repeated | 167 / 539 | 213 / 595 | **66 / 72** |
+| 128 MiB distinct | 166 / 504 | 211 / 631 | **138 / 143** |
+| 4,096 small files | **239 / 285** | 405 / 462 | 319 / 367 |
+| 2 GiB repeated | 3,224 / 4,874 | 3,200 / 4,538 | **171 / 179** |
+
+On Pulumi, Ketsuen beat upstream in five of six rounds; the previous Ketsuen
+release build took 13,203 / 13,392 ms on the same run. The new code
+verified and placed 14,782 clones in the warm-up. Git wrote the nine empty
+files and twenty small root files. Avoiding per-file publication helps on
+small files, but native Git is still faster on the flat tiny-file fixture.
+The 2 GiB case favors reuse of one verified 4 MiB blob. Its **18.7×**
+command speedup over upstream is not representative of distinct files.
+
+<details>
+<summary>Linux samples (μs), sorted independently: add / through status</summary>
+
+```text
+Pulumi
+worktree      5362280 5501414 5590355 5678861 5726495 5733464 / 5424958 5793481 5822810 6033830 6156893 6315663
+coworktree    2955585 3040571 3048368 3204325 3359484 3457124 / 3000326 3083566 3084814 3251621 3404933 3497835
+ketsuen       2555988 2565683 2796076 2858000 2961001 3057053 / 2603541 2617423 2872741 2909509 3016681 3103085
+ketsuen-start 12726458 12791489 13015209 13391741 14385091 16132344 / 12891741 12914458 13196709 13587792 14573517 16333079
+
+128 MiB repeated
+git           138165 157495 166901 167378 169587 174119 192327 / 188088 423128 514648 538579 539240 637077 676197
+ketsuen       60825 63220 65019 65923 66441 71480 75537 / 66744 68012 71705 71912 72313 79120 82238
+coworktree    206862 210342 211467 212506 215262 218712 248220 / 524819 533423 584768 595059 601972 660253 711814
+
+--unique
+git           151261 164261 164586 166463 169733 170466 175553 / 447887 472196 500646 503796 595853 603917 613956
+ketsuen       116390 126493 130087 137821 141638 141712 165460 / 121804 131523 135189 142906 147944 149117 171949
+coworktree    191726 197025 200948 211345 211880 233696 256648 / 524292 531319 547777 630816 656438 658061 734050
+
+--small
+git           200584 204890 231313 238588 240224 244532 250775 / 257225 257343 271192 284990 295918 301121 311373
+ketsuen       290214 303010 303403 319057 356883 358319 373619 / 323940 343676 351519 367289 377035 412606 428923
+coworktree    373656 381991 389327 404590 416943 417637 475786 / 420125 446036 449778 461667 465716 477315 536828
+
+--large
+git           3082004 3155917 3221859 3224395 3226083 3266403 3309011 / 4120693 4193446 4339672 4873844 5077885 5109604 5556213
+ketsuen       140911 150194 160502 170849 179275 332934 438993 / 149284 159675 169044 179098 188327 340899 447096
+coworktree    2938923 2978488 3029276 3200179 3226162 3337135 3351554 / 2996632 3572079 3811416 4537605 4807752 5111951 5340095
+```
+
+</details>
+
 ## Standard add on Pulumi
+
+The [APFS comparison](https://github.com/chosohq/ketsuen/actions/workflows/benchmark.yml)
+runs the same checkout protocol on macOS 15 ARM64 using checksum-pinned
+Sap 0.3.0 and git-coworktree 0.1.1 releases. Read the four `add` and
+`with status` lines in the final step for that run's medians and samples.
+Sap's published 1.38 s used a different build on an M1 Pro. Use the
+same-host results rather than treating that number as a baseline for
+GitHub's virtualized M1 or Linux.
 
 This is the [14,811-file tree from Sap's demo](https://github.com/rtzll/sap/blob/3e2caaa6bcfe19b073f14c4839f543693f7c35f7/twig-results/README.md).
 The [Blood runner](../tools/pulumi.blood) creates an isolated local clone of
