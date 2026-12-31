@@ -76,6 +76,29 @@ priv fn overwrite(path: str, value: str) needs { std.sys.Fs } fails { std.sys.Io
     std.sys.Fs.write_all(fd, value)?
 }
 
+priv fn siblings(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dest = "${repo.base}/checked"
+    let parents = ["files", "files-a", "files/deep"]
+    for parent in parents {
+        std.sys.Fs.make_dir_all("$src/$parent")?
+        for i in 0..45 { std.sys.write_text("$src/$parent/日本語-$i", "$parent $i\n")? }
+    }
+    commit(repo, "adjacent sibling runs")?
+    for parent in parents { overwrite("$src/$parent/日本語-25", "DIRTY")? }
+    let result = cli(repo, ["add", "--detach", "../checked"])?
+    require(result.stderr.contains("\"batched\":132,") && result.stderr.contains("\"stat_cache\":true"),
+        "incomplete APFS runs: ${result.stderr}")?
+    for parent in parents {
+        for i in 0..45 {
+            require(std.sys.Fs.read_text("$dest/$parent/日本語-$i")? == "$parent $i\n", "wrong sibling: $parent $i")?
+        }
+    }
+    require(git(repo, dest, ["status", "--porcelain"])?.is_empty(), "dirty APFS checkout")?
+    let _ = cli(repo, ["remove", "../checked"])?
+}
+
 priv fn exercise(repo: Fixture, require_clone: bool)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let src = repo.source
@@ -303,6 +326,13 @@ priv fn check() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         initialize(repo, format)?
         exercise(repo, args.contains("--require-clone"))?
         hooks(repo)?
+        if std.os.target() is .MacOs && args.contains("--require-clone") {
+            let dir = std.r#test.TempDir.new_in(root, "siblings")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let batch = Fixture { cli: std.sys.Fs.resolve(binary)?, base: dir.path(), source: dir.join("source")? }
+            initialize(batch, format)?
+            siblings(batch)?
+        }
         std.sys.Stdio.write_out("$format: checkout, includes, isolation, hooks and passthrough passed\n")?
     }
 }

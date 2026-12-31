@@ -31,8 +31,9 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K10 | [Linux clone cost](../blob.blood) | Root and nested files at 0, 1, 4,095, 4,096 and 4,097 bytes | 11 | 10 |
 | K11 | [APFS batching](../directories.blood) | Leaf and branching groups with 0, 3, 4, 128 and 129 files at a split limit of 128 | 11 | 10 |
 | K12 | [Windows checkout parallelism](../add.blood) | Widths 0, 1, 2, 4, 8 and 64 with and without explicit configuration | 13 | 12 |
+| K13 | [Verification runs](../blob.blood) | Each of 16 tickets for 123 files across three lanes, plus two exhausted tickets | 19 | 18 |
 
-The twelve graphs cover **178 states and 166 edges**. They prove the stated
+The thirteen graphs cover **197 states and 184 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -42,6 +43,9 @@ end of a buffer; Git handles any such LF-attributed file. K11 models the
 threshold for attempting a batch, not the recursive filesystem inspection.
 K12 models whether Ketsuen supplies a worker count. Unit tests check the
 cap and real Windows fixtures preserve a user-configured single worker.
+K13 checks the expected start and exclusive end of each run. A separate
+test checks that every file is covered exactly once for all 0–257 files
+and 1–12 lanes. This tests the mapping, not thread interleavings.
 
 ## Native behavior
 
@@ -76,7 +80,11 @@ verified directory-clone members. The fixture has nested `deep` and `deep-a`
 siblings (Git's slash sorts after the hyphen), a same-size dirty member,
 a CRLF donor, and a mixed directory with private content and a symlink.
 The directory check requires APFS's child count as well as the names and
-kinds returned by the open directory descriptor. On both x86-64 and ARM64 Linux,
+kinds returned by the open directory descriptor. A second APFS fixture
+checks 135 Unicode paths with repeated basenames across adjacent and
+nested directories. Exactly 132 must be verified in directory clones,
+and Git must restore the three same-size dirty entries.
+On both x86-64 and ARM64 Linux,
 CI runs a second pass on a reflink-enabled loop-mounted XFS volume and requires `filefrag` to report
 shared extents. To run that pass locally on an existing volume:
 

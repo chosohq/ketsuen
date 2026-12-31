@@ -14,11 +14,12 @@ priv enum Rule {
     CloneCost,
     Batch,
     Workers,
+    Run,
 }
 
-priv const RULES: [Rule; 12] = [
+priv const RULES: [Rule; 13] = [
     .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
-    .Workers,
+    .Workers, .Run,
 ]
 
 priv fn Rule.id(rule: Rule) -> str {
@@ -35,6 +36,7 @@ priv fn Rule.id(rule: Rule) -> str {
         .CloneCost => "K10",
         .Batch => "K11",
         .Workers => "K12",
+        .Run => "K13",
     }
 }
 
@@ -52,6 +54,7 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .CloneCost => 10,
         .Batch => 10,
         .Workers => 12,
+        .Run => 18,
     }
 }
 
@@ -69,6 +72,7 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .CloneCost => n == 3 || n >= 5,
         .Batch => n >= 4 && n != 8,
         .Workers => n == 4 || n == 6 || n == 8 || n == 10,
+        .Run => n < 16,
     }
 }
 
@@ -120,6 +124,12 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
         .Workers => {
             let widths = [0u64, 1u64, 2u64, 4u64, 8u64, 64u64]
             checkout_workers(widths[n / 2], n & 1 != 0) > 1
+        },
+        .Run => {
+            let starts = [0u64, 40u64, 80u64, 8u64, 48u64, 88u64, 16u64, 56u64, 96u64,
+                24u64, 64u64, 104u64, 32u64, 72u64, 112u64, 120u64]
+            let .Some((first, end)) = verification_run(n, 123, 3) else { return false }
+            n >= starts.len() || (first == starts[n] && end == (if n == 15 { 123u64 } else { first + 8 }))
         },
     }
 }
@@ -189,7 +199,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 12
+        assert proved == 13
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }
@@ -199,4 +209,23 @@ test "Windows checkout workers respect explicit settings and cap automatic paral
     assert checkout_workers(4, true) == 0
     assert checkout_workers(2, false) == 2
     assert checkout_workers(1, false) == 0
+}
+
+test "each verification ticket covers a disjoint run, including short and uneven tails" {
+    assert verification_run(0, 1, 0).is_none()
+    for lanes in 1..=12 {
+        for size in 0..=257 {
+            let seen = Vec.filled(size, false)
+            let ticket: u64 = 0
+            while verification_run(ticket, size, lanes) is .Some((first, end)) {
+                assert first < end && end <= size && end - first <= 8
+                for i in first..end {
+                    assert !seen[i]
+                    seen[i] = true
+                }
+                ticket += 1
+            }
+            for visited in seen { assert visited }
+        }
+    }
 }

@@ -77,6 +77,12 @@ priv fn with_index(root: str, path: str, args: Vec<str>) -> u8
     exit_code(std.sys.run_raw_inherit(cmd, streams())?)
 }
 
+priv fn owns_lock(fd: std.os.Fd, path: str) -> bool needs { std.sys.Fs } {
+    let held = std.sys.Fs.stat_fd(fd) ?? return false
+    let entry = std.sys.Fs.lstat(path) ?? return false
+    held.file_id().is_some() && held.file_id() == entry.file_id()
+}
+
 priv fn finish_cached(target: Checkout, original: std.sys.Stat, data: std.bytes.Bytes, quiet: bool) -> u8
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let temp = scratch(target.admin)?
@@ -90,7 +96,7 @@ priv fn finish_cached(target: Checkout, original: std.sys.Stat, data: std.bytes.
     let lock = "$index.lock"
     let fd = std.sys.Fs.open(lock, .CreateNew)?
     defer std.sys.Fs.close_quiet(move fd)
-    defer std.os.unlink_quiet(lock)
+    defer { if owns_lock(fd, lock) { std.os.unlink_quiet(lock) } }
     if original.kind != .File || original.file_id().is_none() || original != std.sys.Fs.lstat(index)? {
         fail std.sys.io(.Invalid, "destination index changed: $index")
     }
@@ -98,7 +104,7 @@ priv fn finish_cached(target: Checkout, original: std.sys.Stat, data: std.bytes.
     if code != 0 { return code }
     if hints.file_id() == std.sys.Fs.lstat(output)?.file_id()
         || with_index(target.root, output, ["git", "diff-index", "--quiet", "--cached", "HEAD", "--"])? != 0
-        || original != std.sys.Fs.lstat(index)? {
+        || original != std.sys.Fs.lstat(index)? || !owns_lock(fd, lock) {
         fail std.sys.io(.Invalid, "could not verify Git checkout index: $index")
     }
     std.sys.Fs.rename(output, index)?

@@ -9,7 +9,7 @@ priv fn worth_cloning(size: u64, nested: bool) -> bool {
 }
 
 priv fn stream_blob(fd: std.os.Fd, size: u64, lf: bool, mut buffer: std.bytes.Bytes, update: [u8] -> ())
-    -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    -> bool needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
     buffer.clear()
     buffer.push_str("blob ")
     buffer.push_u64(size)
@@ -18,7 +18,12 @@ priv fn stream_blob(fd: std.os.Fd, size: u64, lf: bool, mut buffer: std.bytes.By
     let left = size
     while left > 0 {
         buffer.clear()
-        let n = buffer.read_from_fd_upto(fd, std.num.min(left, 262144u64))?
+        let limit = std.num.min(left, 262144u64)
+        let n = if std.os.target() is .MacOs {
+            std.sys.Fs.read_some_max(fd, mut buffer, limit) ?? return false
+        } else {
+            buffer.read_from_fd_upto(fd, limit)?
+        }
         if n == 0 || !unchanged_text(lf, buffer.view_of()) { return false }
         update(buffer.view_of())
         left -= n
@@ -27,7 +32,7 @@ priv fn stream_blob(fd: std.os.Fd, size: u64, lf: bool, mut buffer: std.bytes.By
 }
 
 priv fn check_blob(fd: std.os.Fd, file: Seed, size: u64, mut buffer: std.bytes.Bytes)
-    -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    -> bool needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
     let oid = [0u8; 32]
     let width = std.enc.hex_decode(file.oid, mut oid) ?? return false
     if width == 32 {
@@ -41,7 +46,8 @@ priv fn check_blob(fd: std.os.Fd, file: Seed, size: u64, mut buffer: std.bytes.B
     std.bytes.eq(state.finish(), oid[..20])
 }
 
-priv fn verify_fd(fd: std.os.Fd, path: str, file: Seed, mut buffer: std.bytes.Bytes) -> Option<std.sys.CStat>
+priv fn verify_fd(fd: std.os.Fd, path: [u8], file: Seed, mut buffer: std.bytes.Bytes,
+    parent: Option<std.os.BorrowedDirFd> = .None) -> Option<std.sys.CStat> from {}
     needs { Native, std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
     let raw = fd.fstat()?
     let info = std.sys.stat_meta(raw)
@@ -55,7 +61,11 @@ priv fn verify_fd(fd: std.os.Fd, path: str, file: Seed, mut buffer: std.bytes.By
         }
     }
     if !check_blob(fd, file, info.len, mut buffer)? { return .None }
-    let after = std.os.lstat(path)?
+    let after = if parent is .Some(dir) {
+        dir.fstatat_bytes(path, std.os.AT_SYMLINK_NOFOLLOW)?
+    } else {
+        std.os.lstat_bytes(path)?
+    }
     if !stable_clone(file, info, std.sys.stat_meta(after), false) { return .None }
     .Some(after)
 }
@@ -81,19 +91,68 @@ priv fn stage_one(root: str, temp: str, file: Seed, mut buffer: std.bytes.Bytes)
     verify_fd(fd, to, file, mut buffer) ?? .None
 }
 
+priv fn verify_siblings(temp: str, files: Vec<Seed>, group: Group, mut buffer: std.bytes.Bytes,
+    mut rows: Vec<(u64, std.sys.CStat)>) needs { Native, std.os.Libc, std.sys.Fs } {
+    let path = at(temp, directory_name(files, group, 0))
+    let fd = std.os.open(path, NOFOLLOW_ANY | std.os.o_directory(), 0) ?? return
+    let dir = std.os.DirFd.from_raw(std.os.into_raw(move fd))
+    defer std.os.DirFd.close_quiet(move dir)
+    for i in group.first..group.end {
+        let name: view str = files[i].name[group.prefix..]
+        let member = dir.open_at_bytes(name, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? continue
+        defer std.os.close_quiet(move member)
+        if (verify_fd(member, name, files[i], mut buffer, .Some(dir.borrow_dir())) ?? .None) is .Some(info) {
+            rows.push((i, info))
+        }
+    }
+}
+
+priv fn siblings(files: Vec<Seed>, first: u64, end: u64) -> Group {
+    let name = files[first].name
+    let slash = std.text.rfind(name, "/") ?? return .{ first, end: first + 1, prefix: 0 }
+    let prefix = slash + 1
+    let next = first + 1
+    while next < end && files[next].batched && files[next].name.starts_with(name[..prefix])
+        && !files[next].name[prefix..].contains("/") { next += 1 }
+    Group { first, end: next, prefix }
+}
+
+priv fn verification_run(ticket: u64, files: u64, lanes: u64) -> Option<(u64, u64)> {
+    if lanes == 0 { return .None }
+    let span = if lanes == 1 { 1u64 } else { 8u64 }
+    let count = files / span + (if files % span == 0 { 0u64 } else { 1u64 })
+    if ticket >= count { return .None }
+    let depth = count / lanes
+    let run = if ticket < depth * lanes { (ticket % lanes) * depth + ticket / lanes } else { ticket }
+    let first = run * span
+    .Some((first, first + std.num.min(span, files - first)))
+}
+
 priv fn stage_files(root: str, temp: str, files: Vec<Seed>) -> Vec<Option<std.sys.CStat>>
     needs { std.sys.Fs, std.os.Libc, Native, std.tasks.Tasks } {
-    let width = std.num.min(files.len(), std.num.min(12u64, std.num.max(1u64, std.tasks.Tasks.width())))
+    let cores = std.num.min(12u64, std.num.max(1u64, std.tasks.Tasks.width()))
+    let overlap = std.os.target() is .MacOs && files.len() >= 128 && cores > 1
+    let width = if overlap { std.num.min(12u64, 3 * cores) } else { std.num.min(cores, files.len()) }
+    let lanes = if overlap { width } else { 1u64 }
     let cursor = std.sync.Atomic.new(0u64)
     let results = std.tasks.for_n_bounded(width, 12) { _ =>
         let buffer = std.bytes.Bytes.with_capacity(262144)
         let rows: Vec<(u64, std.sys.CStat)> = []
-        while true {
-            let i = cursor.fetch_add(1, .Relaxed)
-            if i >= files.len() { break }
-            if files[i].sample != i { continue }
-            if (stage_one(root, temp, files[i], mut buffer) ?? .None) is .Some(info) {
-                rows.push((i, info))
+        while verification_run(cursor.fetch_add(1, .Relaxed), files.len(), lanes) is .Some((first, end)) {
+            let i = first
+            while i < end {
+                if files[i].batched && end - i >= 3 {
+                    let group = siblings(files, i, end)
+                    if group.end - i >= 3 {
+                        verify_siblings(temp, files, group, mut buffer, mut rows)
+                        i = group.end
+                        continue
+                    }
+                }
+                if files[i].sample == i && (stage_one(root, temp, files[i], mut buffer) ?? .None) is .Some(info) {
+                    rows.push((i, info))
+                }
+                i += 1
             }
         }
         move rows

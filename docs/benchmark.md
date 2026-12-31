@@ -22,7 +22,14 @@ Three constraints informed the implementation:
   independent Git processes mutating a single index. Respect existing
   settings and Git's threshold for small trees.
 - [APFS supports directory clones](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/Features/Features.html).
-  After checking a private clone, keep the worker's final `lstat` for
+  For large checkouts, distribute runs of eight across the sorted list,
+  combining [Git's directory locality](https://git-scm.com/docs/parallel-checkout)
+  with [Sap's observations about adjacent claims](https://github.com/rtzll/sap/blob/3e2caaa6bcfe19b073f14c4839f543693f7c35f7/docs/benchmark.md).
+  For three or more batched siblings, open one parent without following
+  links and use descriptor-relative opens and no-follow stats. Let Blood
+  schedule another run during blocking reads, with at most 12 workers
+  and one 256 KiB buffer per worker. After checking a private clone,
+  keep the worker's final no-follow stat for
   descendants. Renaming a parent does not rename its individual files.
   Refresh directly renamed root files, and let Git handle racy entries
   and write the final index. Do not change `core.trustctime`.
@@ -30,6 +37,44 @@ Three constraints informed the implementation:
   describes volume and alignment restrictions. The Windows benchmark
   records the actual filesystem, not just the OS label. No test changes
   security settings or formats the runner's disk.
+
+## Blood-only baseline on Pulumi
+
+Before the APFS run scheduler, [9b96e3a](https://github.com/chosohq/ketsuen/commit/9b96e3a58380ab19276f6dae20acba17384c460897741270da4b9d554dd3438d)
+used Blood 0.0.28 release builds. Seconds, **median add / through first
+tracked status**, six measured rotations after a warm-up per program. Each
+row uses one machine. Compare across a row, not across runners.
+
+| Host and volume | Git | git-coworktree 0.1.1 | Sap 0.3.0 | Ketsuen |
+| --- | ---: | ---: | ---: | ---: |
+| Linux x64, loop XFS | 6.089 / 6.666 | 3.751 / 3.791 | — | **2.381 / 2.435** |
+| [macOS ARM64, APFS](https://github.com/chosohq/ketsuen/actions/runs/52996405652/job/164091484682) | 7.496 / 7.751 | 4.826 / 4.882 | **2.438 / 2.495** | 2.545 / 2.604 |
+| [Windows x64, NTFS](https://github.com/chosohq/ketsuen/actions/runs/52996405652/job/164092304162) | 19.330 / 19.591 | 21.234 / 21.524 | — | **13.108 / 13.477** |
+| [Windows ARM64, NTFS](https://github.com/chosohq/ketsuen/actions/runs/52996405652/job/164092304231) | 21.158 / 21.459 | 21.180 / 21.483 | — | **18.370 / 18.809** |
+
+The linked jobs contain every sample. Windows used four logical processors
+(EPYC 7763 and Cobalt 100), Git 2.56.1.windows.2 and four Git checkout
+workers. Neither NTFS volume could clone. No conclusion about ReFS follows
+from these runs. The virtual M1 used macOS 26.7.3, Git 2.56.1 and
+`BLOOD_CPU=apple-m1`. Each tool won three head-to-head rounds between
+Ketsuen and Sap. The slower Ketsuen median motivated the APFS schedule above.
+
+Linux used two AMD EPYC vCPUs, Git 2.56.1 and `BLOOD_CPU=generic`.
+The warm-up verified 14,782 cloned files. The previous build
+[2b07efb](https://github.com/chosohq/ketsuen/commit/2b07efbfe8de88e8408f3a7f744f66969b58cbd7ec7d2ba60358ceda83ea72d9) ran as
+`git-ketsuen-start` in this comparison (2.911 / 2.969 s).
+
+<details>
+<summary>Linux Pulumi samples (μs), sorted independently: add / through status</summary>
+
+```text
+worktree      5531315 5548464 6045279 6132844 6144188 6413997 / 6132419 6260355 6575226 6757370 6779320 6819475
+coworktree    3241333 3727907 3734452 3768226 3896067 4264016 / 3281388 3767963 3770947 3811016 3939352 4314454
+ketsuen       2119659 2240338 2365817 2396871 2432615 2538382 / 2168063 2278930 2422290 2447725 2488276 2591648
+ketsuen-start 2605229 2628977 2802818 3019672 3090609 3185031 / 2645504 2674338 2862616 3074395 3146573 3240866
+```
+
+</details>
 
 ## Historical: ordinary add on Linux x86-64 before the Blood-only verifier
 
@@ -123,8 +168,9 @@ blood --frozen run -- --benchmark --pulumi
 Use a new `input` directory. The harness invokes `git worktree add`,
 `git coworktree add` and `git ketsuen add` with `--detach ../review HEAD`.
 If present, `git-sap` runs via `git sap new` with `SAP_NO_POOL=1` and
-`git-ketsuen-start` runs via `git ketsuen-start add`. The latter is the
-release build before this optimization, [2ea9fb6](https://github.com/chosohq/ketsuen/commit/2ea9fb6ef3251d51cb7184ea5732cccc31a6fabf7f4aec590de7093e461b99a6).
+`git-ketsuen-start` runs via `git ketsuen-start add`. This optional
+baseline was [2ea9fb6](https://github.com/chosohq/ketsuen/commit/2ea9fb6ef3251d51cb7184ea5732cccc31a6fabf7f4aec590de7093e461b99a6)
+in the historical Linux run. Record the exact revision used in each run.
 All run `git status --porcelain --untracked-files=no` immediately after
 creation. Then the harness checks the index tree, commit, file modes,
 bytes and distinct source/destination file identities before removal.
