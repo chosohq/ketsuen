@@ -4,14 +4,15 @@ priv fn cacheable(regular_file: bool, same_identity: bool, stable: bool, mode_ma
     regular_file && same_identity && stable && mode_matches
 }
 
-priv fn add_hint(mut data: std.bytes.Bytes, file: Seed, before: std.sys.Stat, raw: std.sys.CStat) -> bool {
-    let info = std.sys.stat_meta(raw)
+priv fn stable_clone(file: Seed, before: std.sys.Stat, info: std.sys.Stat, renamed: bool) -> bool {
     let same = before.file_id().is_some() && before.file_id() == info.file_id()
     let stable = info.len == before.len && info.modified == before.modified && info.mode == before.mode
-        && (!file.name.contains("/") || info.changed == before.changed)
-    if !cacheable(info.kind == .File && info.nlink == 1, same, stable, (info.mode & 64 != 0) == file.executable) {
-        return false
-    }
+        && (renamed || info.changed == before.changed)
+    cacheable(info.kind == .File && info.nlink == 1, same, stable, (info.mode & 64 != 0) == file.executable)
+}
+
+priv fn add_hint(mut data: std.bytes.Bytes, file: Seed, raw: std.sys.CStat) -> bool {
+    let info = std.sys.stat_meta(raw)
     let start = data.len()
     let changed = std.sys.stat_ctime(raw)
     let modified = std.sys.stat_mtime(raw)
@@ -32,7 +33,7 @@ priv fn add_hint(mut data: std.bytes.Bytes, file: Seed, before: std.sys.Stat, ra
     true
 }
 
-priv fn hint_file(target: Checkout, files: Vec<Seed>, staged: Vec<Option<std.sys.Stat>>)
+priv fn hint_file(target: Checkout, files: Vec<Seed>, staged: Vec<Option<std.sys.CStat>>)
     -> Option<std.bytes.Bytes> needs { std.os.Libc } {
     let data = std.bytes.Bytes.with_capacity(12 + files.len() * 128)
     data.push_str("DIRC")
@@ -42,8 +43,12 @@ priv fn hint_file(target: Checkout, files: Vec<Seed>, staged: Vec<Option<std.sys
     for i in 0..files.len() {
         let file = files[i]
         let .Some(before) = staged[i] else { continue }
-        let raw = std.os.lstat(at(target.root, file.name)) ?? return .None
-        if file.oid.len() != target.head.len() || !add_hint(mut data, file, before, raw) { return .None }
+        let raw = before
+        if !file.name.contains("/") {
+            raw = std.os.lstat(at(target.root, file.name)) ?? return .None
+            if !stable_clone(file, std.sys.stat_meta(before), std.sys.stat_meta(raw), true) { return .None }
+        }
+        if file.oid.len() != target.head.len() || !add_hint(mut data, file, raw) { return .None }
         count += 1
     }
     data.put_u32_be(8, count)
@@ -57,7 +62,7 @@ priv fn hint_file(target: Checkout, files: Vec<Seed>, staged: Vec<Option<std.sys
     .Some(move data)
 }
 
-priv fn with_index(root: str, path: str, args: Vec<str>) -> bool
+priv fn with_index(root: str, path: str, args: Vec<str>) -> u8
     needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let words: Vec<std.bytes.Bytes> = []
     for arg in args {
@@ -67,33 +72,35 @@ priv fn with_index(root: str, path: str, args: Vec<str>) -> bool
     }
     let cmd = std.sys.RawCommand.new(move words)
     cmd.in_dir(root)
-    let env = std.sys.EnvMap.set(std.sys.Env.snapshot(), "GIT_INDEX_FILE", path) ?? return false
+    let env = std.sys.EnvMap.set(std.sys.Env.snapshot(), "GIT_INDEX_FILE", path) ?? fail std.sys.io(.Invalid, path)
     cmd.env = .Some(move env)
-    let result = std.sys.run_bytes_batch([move cmd], 1)?
-    result[0].spawn.is_none() && exit_code(result[0].status) == 0
+    exit_code(std.sys.run_raw_inherit(cmd, streams())?)
 }
 
-priv fn install_cache(target: Checkout, original: std.sys.Stat, files: Vec<Seed>,
-    staged: Vec<Option<std.sys.Stat>>) -> bool
+priv fn finish_cached(target: Checkout, original: std.sys.Stat, data: std.bytes.Bytes, quiet: bool) -> u8
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
-    let .Some(data) = hint_file(target, files, staged) else { return false }
     let temp = scratch(target.admin)?
     defer clear_scratch(temp)
-    let input = at(temp, "stat")
     let output = at(temp, "index")
-    std.sys.Fs.write_atomic(input, data.view_of())?
-    if !with_index(target.root, input, ["git", "-c", "core.splitIndex=false", "read-tree", "-m",
-        "--index-output=$output", target.head.clone()])?
-        || !with_index(target.root, output, ["git", "diff-index", "--quiet", "--cached", "HEAD", "--"])? {
-        return false
-    }
+    std.sys.Fs.write_atomic(output, data.view_of())?
+    let hints = std.sys.Fs.lstat(output)?
+    let reset: Vec<str> = ["git", "-c", "core.splitIndex=false", "reset", "--hard", "--no-recurse-submodules"]
+    if quiet { reset.push("--quiet") }
     let index = at(target.admin, "index")
     let lock = "$index.lock"
-    std.sys.Fs.link_os(std.path.OsPath.from_str(output), std.path.OsPath.from_str(lock))?
-    errdefer std.os.unlink_quiet(lock)
+    let fd = std.sys.Fs.open(lock, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    defer std.os.unlink_quiet(lock)
     if original.kind != .File || original.file_id().is_none() || original != std.sys.Fs.lstat(index)? {
         fail std.sys.io(.Invalid, "destination index changed: $index")
     }
-    std.sys.Fs.rename(lock, index)?
-    true
+    let code = with_index(target.root, output, reset)?
+    if code != 0 { return code }
+    if hints.file_id() == std.sys.Fs.lstat(output)?.file_id()
+        || with_index(target.root, output, ["git", "diff-index", "--quiet", "--cached", "HEAD", "--"])? != 0
+        || original != std.sys.Fs.lstat(index)? {
+        fail std.sys.io(.Invalid, "could not verify Git checkout index: $index")
+    }
+    std.sys.Fs.rename(output, index)?
+    0
 }

@@ -13,6 +13,7 @@ Usage: git ketsuen <command> [options]
   list, move, remove, ...             Forward directly to git worktree
 
 Set KETSUEN_STATS=1 for JSON counts on stderr. KETSUEN_NATIVE=1 bypasses managed add.
+Set KETSUEN_VERIFY_GIT=1 to recheck staged samples with Git before publication.
 Use git worktree -h for Git's complete option list.
 """
 

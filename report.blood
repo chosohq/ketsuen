@@ -6,6 +6,7 @@ priv struct Report {
     priv tracked_bytes: u64 = 0
     priv stat_cache: bool = false
     priv batched: u64 = 0
+    priv workers: u64 = 0
     priv included: u64 = 0
     priv copied: u64 = 0
     priv copied_bytes: u64 = 0

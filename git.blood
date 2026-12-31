@@ -20,8 +20,15 @@ priv fn streams() -> std.sys.SpawnOptions {
 }
 
 priv fn passthrough() -> u8 needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    forward_worktree(0)?
+}
+
+priv fn forward_worktree(workers: u64) -> u8 needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let words: Vec<std.bytes.Bytes> = []
-    for arg in ["git", "worktree"] {
+    let prefix: Vec<str> = ["git"]
+    if workers > 1 { prefix.append_move(["-c", "checkout.workers=$workers"]) }
+    prefix.push("worktree")
+    for arg in prefix {
         let word = std.bytes.Bytes.new()
         word.push_str(arg)
         words.push(move word)

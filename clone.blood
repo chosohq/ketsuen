@@ -2,10 +2,6 @@ namespace ketsuen
 
 priv const NOFOLLOW_ANY: i32 = 0x20000000
 
-priv linear struct Sha1State {
-    priv raw: u64
-}
-
 @repr(C)
 @derive(Copy)
 priv struct Extents {
@@ -16,14 +12,6 @@ priv struct Extents {
 }
 
 priv shareable extern service Native {
-    @target(os: "linux", os: "macos")
-    fn sha1_new() -> u64 = "ketsuen_sha1_new"
-    @target(os: "linux", os: "macos")
-    fn sha1_free(state: u64) = "ketsuen_sha1_free"
-    @target(os: "linux", os: "macos")
-    fn sha1_update(state: u64, bytes: [u8]) = "ketsuen_sha1_update"
-    @target(os: "linux", os: "macos")
-    fn sha1_finish(state: u64, @ptr mut digest: [u8]) -> i32 = "ketsuen_sha1_finish"
     @target(os: "linux")
     fn reflink(dst: i32, request: u64, src: i32) -> i32 = "ioctl"
     @target(os: "linux")
@@ -35,11 +23,6 @@ priv shareable extern service Native {
     @target(os: "windows")
     fn duplicate(dst: u64, code: u32, input: Extents, size: u32, output: u64, capacity: u32,
         mut returned: u32, overlapped: u64) -> i32 = "DeviceIoControl"
-}
-
-priv fn free_sha1(move state: Sha1State) needs { Native } {
-    let Sha1State { raw } = move state
-    if std.os.target() is .Linux | .MacOs { Native.sha1_free(raw) }
 }
 
 priv fn plain_metadata(fd: i32, raw: std.sys.CStat) -> bool needs { Native } {

@@ -62,14 +62,12 @@ Git discovers the executable by its `git-` prefix. No Blood runtime is needed.
 
 To build from source, install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
 and its native build prerequisites. Git 2.36 or newer is recommended.
-On Linux and macOS, Rust 1.87+ and Cargo build the pinned
-[sha1dc](https://crates.io/crates/sha1dc/0.1.5) static library and its
-[C ABI adapter](native/abi.rs). They aren't needed to run the binary.
+The executable, tests and benchmark driver are written in Blood. Only
+filesystem operations need platform bindings. Git is a runtime dependency.
 
 ```sh
 git clone https://github.com/chosohq/ketsuen
 cd ketsuen
-cargo build --locked --release --manifest-path native/Cargo.toml --target-dir native/target
 blood pkg fetch
 blood --frozen build --release -o git-ketsuen
 mkdir -p "$HOME/.local/bin"
@@ -95,8 +93,11 @@ installation, copy the executable into a directory already on your user PATH.
 | macOS 15+ Apple Silicon | `fclonefileat` on APFS | Same fallback |
 | Windows 10/11 x64 and Windows 11 ARM64 | Best-effort `FSCTL_DUPLICATE_EXTENTS_TO_FILE` on compatible volumes such as ReFS | Same fallback, including ordinary NTFS |
 
-Blood's Windows toolchain is experimental. The matrix tests ordinary Windows
-worktrees, not ReFS. Cloning is volume- and file-dependent: try
+Blood's Windows toolchain is experimental. On Windows without cloning or
+includes, Ketsuen asks Git to use up to eight checkout workers for this
+command only. Git decides whether the checkout is large enough. An existing
+`checkout.workers` setting wins, including `1`. `KETSUEN_NATIVE=1` bypasses
+this tuning. Cloning is volume- and file-dependent: try
 `git ketsuen doctor --json /path/to/existing/directory` on the intended
 volume. This writes and removes a small temporary probe, then reports
 whether editing the clone left its source unchanged. Cross-volume worktrees
@@ -154,7 +155,8 @@ KETSUEN_STATS=1 git ketsuen add --detach ../review HEAD~1
 Statistics go to stderr. `tracked` and `tracked_bytes` count verified clones
 placed **before** Git's final checkout. `stat_cache` reports whether Git
 accepted the verified clone metadata. `batched` counts verified files
-from APFS directory clones. `included` counts ignored files
+from APFS directory clones. `workers` is the requested Git worker count
+on Windows, or zero when Ketsuen leaves it alone. `included` counts ignored files
 placed, `copied` and `copied_bytes` count the copy fallback, and `skipped`
 and `failed` cover include conflicts and errors. These are logical bytes,
 not disk savings. A managed add warns on include failures and keeps the
@@ -173,20 +175,19 @@ checkout. Standalone `include` returns a failure status on errors.
    time when its entire inventory matches. Check the clone again for
    extra entries, special files and links. Bounded Blood workers hash the
    **cloned bytes** as Git blobs and check metadata before and after reading.
-   Unix uses hardware-accelerated SHA-1 with collision detection when
-   available and Blood's standard SHA-256. Windows batches hashes through
+   Unix uses Blood's standard SHA-1 and SHA-256. Windows batches hashes through
    Git. Repeated plain blobs of the same mode can reuse one verified sample
    by reflinking it to distinct inodes. Git writes rejected files. Linux
    leaves root files smaller than 4 KiB to Git: individually reflinking
    and renaming them can cost more than writing their contents.
 4. Publish verified top-level entries with no-replace renames on Unix.
-   Supply a private v2 stat cache to Git. Git merges it with the target,
-   writes the complete index and checks the staged tree against `HEAD`.
-   Install only that Git-written result under `index.lock` if the original
-   destination index hasn't changed. Windows and cache misses use Git's
-   ordinary refresh instead.
-5. Let Git complete `reset --hard` **in the newly
-   created worktree only**. Release the temporary lock, apply includes and
+   Supply a private v2 stat cache as input to `git reset --hard` **in the
+   newly created worktree only**. Git fills missing entries and writes the
+   complete index. Check the staged tree against `HEAD` and install only
+   the Git-written result under `index.lock` if the original destination
+   index hasn't changed. Windows and cache misses use Git's ordinary
+   refresh and reset instead.
+5. Release the temporary lock, apply includes and
    run the source repository's `post-checkout` hook once.
 
 Other Git worktree commands run as-is. Unrecognized or abbreviated `add`
@@ -196,7 +197,10 @@ The managed path expects UTF-8 names and never patches the source index.
 The extra index operations may trigger `post-index-change` more often than
 native Git. A failing `post-checkout` keeps the worktree and returns failure.
 
-Use trusted local worktrees. Do not concurrently replace directories or
+**SHA-1 repositories:** Blood computes Git blob IDs for compatibility,
+without Git's optional SHA1DC collision detector. Use `KETSUEN_VERIFY_GIT=1`
+to also verify staged samples with your installed Git before publication,
+or `KETSUEN_NATIVE=1` for Git alone. Use trusted local worktrees. Do not concurrently replace directories or
 change checkouts during a run. If checkout is interrupted, inspect
 `git worktree list --porcelain` and the new directory before unlocking or
 removing it. Ketsuen does not recursively delete an incomplete worktree

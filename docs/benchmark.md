@@ -1,6 +1,37 @@
 # Measuring checkout
 
-## Ordinary add: Linux x86-64
+## Design and measurement
+
+Measure on-demand creation and the first tracked status, not standby
+handoff. The [workflow](../.github/workflows/benchmark.yml) runs Pulumi
+on macOS ARM64 and Windows x64/ARM64. Windows uses Git for Windows, the
+Blood executable and a native build of the upstream 0.1.1 source. Its
+[Windows implementation](https://github.com/dwisiswant0/git-coworktree/blob/4f5e181061b3fc560f4df61ce510dbbea0a1c417/main_windows.go)
+delegates to Git. Sap 0.3.0 only runs on macOS. The driver prints the
+volume probe and `workers` so an NTFS run isn't confused with ReFS.
+Set `KETSUEN_PROFILE=1` to print phase times for managed adds.
+
+Three constraints informed the implementation:
+
+- [Bernardino and Goldman, SBAC-PAD 2022](https://ieeexplore.ieee.org/document/9980915/)
+  measured checkout parallelism across storage types. Git's
+  [parallel checkout design](https://git-scm.com/docs/parallel-checkout)
+  separates collision handling from independent file operations.
+  Ketsuen overlaps independent Git queries and bounds worker count.
+  On Windows without cloning, use Git's checkout workers, not parallel
+  independent Git processes mutating a single index. Respect existing
+  settings and Git's threshold for small trees.
+- [APFS supports directory clones](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/Features/Features.html).
+  After checking a private clone, keep the worker's final `lstat` for
+  descendants. Renaming a parent does not rename its individual files.
+  Refresh directly renamed root files, and let Git handle racy entries
+  and write the final index. Do not change `core.trustctime`.
+- [Microsoft's block cloning documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/block-cloning)
+  describes volume and alignment restrictions. The Windows benchmark
+  records the actual filesystem, not just the OS label. No test changes
+  security settings or formats the runner's disk.
+
+## Historical: ordinary add on Linux x86-64 before the Blood-only verifier
 
 Medians in milliseconds, **add / through first clean tracked status**.
 No standby, background work or prebuilt checkout. These runs compare
@@ -8,7 +39,8 @@ No standby, background work or prebuilt checkout. These runs compare
 with [git-coworktree 0.1.1](https://github.com/dwisiswant0/git-coworktree/commit/4f5e181061b3fc560f4df61ce510dbbea0a1c417)
 on two AMD EPYC vCPUs, loop-mounted XFS with reflinks, Git 2.56.1
 (native Git binaries first on PATH), Blood 0.0.28 release with
-`BLOOD_CPU=generic`, Rust 1.99.0 and sha1dc 0.1.5.
+`BLOOD_CPU=generic` and the former external digest library. This is a
+baseline, not a measurement of the current Blood-only executable.
 
 | Workload | Git | git-coworktree | Ketsuen |
 | --- | ---: | ---: | ---: |

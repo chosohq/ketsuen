@@ -38,8 +38,12 @@ priv fn time_add(repo: Fixture, program: str, names: str, round: u64) -> (u64, u
     let status = git(repo, dest, ["status", "--porcelain", "--untracked-files=no"])?
     let ready = (std.perf.now_ns() - start) / 1000
     std.sys.Stdio.write_out("round=$round $program add=$elapsed ready=$ready μs\n")?
-    if round == 0 { std.sys.Stdio.write_out(output.stderr)? }
-    if program == "ketsuen" {
+    if round == 0 || (std.sys.Env.var("KETSUEN_PROFILE") == .Some("1") && (program == "ketsuen" || program == "sap")) {
+        std.sys.Stdio.write_out(output.stderr)?
+    }
+    if program == "ketsuen" && std.os.target() is .Windows {
+        require(output.stderr.contains("\"tracked\":") && !output.stderr.contains("falling back"), output.stderr)?
+    } else if program == "ketsuen" {
         require(output.stderr.contains("\"stat_cache\":true") && !output.stderr.contains("falling back"), output.stderr)?
     }
     if program == "sap" { require(output.stderr.contains("APFS:"), output.stderr)? }
@@ -56,9 +60,12 @@ priv fn pulumi(repo: Fixture)
     let input = std.sys.Env.var("KETSUEN_PULUMI") ?? fail std.sys.io(.Invalid, "set KETSUEN_PULUMI to the local clone")
     std.sys.write_text("${repo.base}/empty", "")?
     let _ = git(repo, repo.base, ["clone", "-q", "--no-checkout", "--local", "--", input, "source"])?
+    let _ = git(repo, repo.source, ["config", "core.autocrlf", "false"])?
     let _ = git(repo, repo.source, ["checkout", "-q", "--detach", PULUMI_COMMIT])?
     require(git(repo, repo.source, ["rev-parse", "HEAD^{tree}"])?.trim() == PULUMI_TREE, "wrong input tree")?
     let names = git(repo, repo.source, ["ls-files", "-z"])?
+    let diagnosis = cli(repo, ["doctor", "--json"])?
+    std.sys.Stdio.write_out(diagnosis.stdout)?
     let programs: Vec<str> = ["worktree", "coworktree", "ketsuen"]
     if std.sys.which("git-sap", .BinaryOnly).is_some() { programs.push("sap") }
     if std.sys.which("git-ketsuen-start", .BinaryOnly).is_some() { programs.push("ketsuen-start") }

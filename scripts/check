@@ -4,9 +4,6 @@ cd "$(dirname "$0")/.."
 export BLOOD_NO_VERDICT_CACHE=1
 blood --version
 git --version
-case "$(uname -s)" in
-  Linux|Darwin) cargo build --locked --release --manifest-path native/Cargo.toml --target-dir native/target ;;
-esac
 blood pkg fetch
 check_package() {
   blood --frozen check

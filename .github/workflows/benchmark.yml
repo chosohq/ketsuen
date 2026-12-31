@@ -17,7 +17,7 @@ jobs:
     timeout-minutes: 20
     env:
       BLOOD_TOOLCHAIN: local
-      BLOOD_CPU: generic
+      BLOOD_CPU: apple-m1
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -40,7 +40,6 @@ jobs:
           echo "$GITHUB_WORKSPACE" >> "$GITHUB_PATH"
       - name: Build the release and fetch the pinned tree
         run: |
-          cargo build --locked --release --manifest-path native/Cargo.toml --target-dir native/target
           blood pkg fetch
           blood --frozen build --release -o git-ketsuen
           cd "$RUNNER_TEMP"
@@ -53,4 +52,94 @@ jobs:
           git -C input update-ref --no-deref HEAD FETCH_HEAD
       - name: Compare on-demand worktree creation through first status
         working-directory: tools
-        run: KETSUEN_PULUMI="$RUNNER_TEMP/input" blood --frozen run -- --benchmark --pulumi
+        run: KETSUEN_PROFILE=1 KETSUEN_PULUMI="$RUNNER_TEMP/input" blood --frozen run -- --benchmark --pulumi
+
+  windows-build:
+    name: Build Windows benchmark inputs
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      BLOOD_TOOLCHAIN: local
+      BLOOD_CPU: generic
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install pinned compiler
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest 'https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b') { throw 'Bad compiler checksum' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\sdk"
+          "$env:RUNNER_TEMP\sdk\bin" >> $env:GITHUB_PATH
+          "BLOOD_STD_STORE=$env:RUNNER_TEMP\sdk\share\blood\std-store" >> $env:GITHUB_ENV
+      - name: Build both architectures and the pinned upstream comparator
+        shell: bash
+        run: |
+          set -euo pipefail
+          blood pkg fetch
+          git init -q "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" fetch -q --depth=1 https://github.com/dwisiswant0/git-coworktree.git 4f5e181061b3fc560f4df61ce510dbbea0a1c417
+          git -C "$RUNNER_TEMP/upstream" checkout -q --detach FETCH_HEAD
+          for arch in amd64 arm64; do
+            flags=()
+            if [[ "$arch" == arm64 ]]; then flags=(--target windows-arm64); fi
+            mkdir -p "dist/$arch/tools"
+            blood --frozen build --release "${flags[@]}" -o "dist/$arch/git-ketsuen.exe"
+            (cd tools && blood --frozen build --release "${flags[@]}" -o "../dist/$arch/tools/runner.exe")
+            CGO_ENABLED=0 GOARCH="$arch" go -C "$RUNNER_TEMP/upstream" build -mod=readonly -trimpath -o "$GITHUB_WORKSPACE/dist/$arch/git-coworktree.exe" .
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-comparison
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+
+  windows:
+    name: Pulumi on Windows ${{ matrix.arch }}
+    needs: windows-build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: amd64
+            host: X64
+            machine: 0x8664
+          - runner: windows-11-arm
+            arch: arm64
+            host: Arm64
+            machine: 0xaa64
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-comparison
+          path: dist
+      - name: Verify native machines and time first clean status
+        working-directory: dist/${{ matrix.arch }}/tools
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+          if ($arch -ne '${{ matrix.host }}') { throw 'Wrong host architecture' }
+          foreach ($path in '..\git-ketsuen.exe', '..\git-coworktree.exe', '.\runner.exe') {
+            $image = [IO.File]::ReadAllBytes((Resolve-Path $path))
+            $header = [BitConverter]::ToInt32($image, 0x3c)
+            if ([BitConverter]::ToUInt16($image, $header + 4) -ne ${{ matrix.machine }}) { throw "Wrong machine: $path" }
+          }
+          $env:Path = "$(Resolve-Path ..);$env:Path"
+          $env:KETSUEN_TEST_DIR = Join-Path $env:TEMP 'kb'
+          $env:KETSUEN_PULUMI = Join-Path $env:KETSUEN_TEST_DIR 'input'
+          New-Item -ItemType Directory -Path $env:KETSUEN_TEST_DIR
+          Get-Volume -DriveLetter $env:KETSUEN_TEST_DIR[0] | Format-List DriveLetter,FileSystem,AllocationUnitSize
+          Get-CimInstance Win32_Processor | Format-List Name,NumberOfLogicalProcessors
+          git --version
+          git init -q "$env:KETSUEN_PULUMI"
+          git -C "$env:KETSUEN_PULUMI" fetch -q --depth=1 https://github.com/pulumi/docs.git 430261138aa08539cd598b9269bfe8f82fd49b78
+          git -C "$env:KETSUEN_PULUMI" update-ref --no-deref HEAD FETCH_HEAD
+          .\runner.exe --benchmark --pulumi
