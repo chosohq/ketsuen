@@ -153,7 +153,8 @@ KETSUEN_STATS=1 git ketsuen add --detach ../review HEAD~1
 
 Statistics go to stderr. `tracked` and `tracked_bytes` count verified clones
 placed **before** Git's final checkout. `stat_cache` reports whether Git
-accepted the verified clone metadata. `included` counts ignored files
+accepted the verified clone metadata. `batched` counts verified files
+from APFS directory clones. `included` counts ignored files
 placed, `copied` and `copied_bytes` count the copy fallback, and `skipped`
 and `failed` cover include conflicts and errors. These are logical bytes,
 not disk savings. A managed add warns on include failures and keeps the
@@ -168,12 +169,16 @@ checkout. Standalone `include` returns a failure status on errors.
    sparse checkouts, incompatible settings and transformed paths. On Unix,
    `eol=lf` paths without other transformations also qualify if no chunk
    contains a carriage return.
-3. Clone candidates into a private tree. Bounded Blood workers hash the
+3. Clone candidates into a private tree. On APFS, try a directory at a
+   time when its entire inventory matches. Check the clone again for
+   extra entries, special files and links. Bounded Blood workers hash the
    **cloned bytes** as Git blobs and check metadata before and after reading.
    Unix uses hardware-accelerated SHA-1 with collision detection when
    available and Blood's standard SHA-256. Windows batches hashes through
    Git. Repeated plain blobs of the same mode can reuse one verified sample
-   by reflinking it to distinct inodes. Git writes rejected files.
+   by reflinking it to distinct inodes. Git writes rejected files. Linux
+   leaves root files smaller than 4 KiB to Git: individually reflinking
+   and renaming them can cost more than writing their contents.
 4. Publish verified top-level entries with no-replace renames on Unix.
    Supply a private v2 stat cache to Git. Git merges it with the target,
    writes the complete index and checks the staged tree against `HEAD`.

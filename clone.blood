@@ -29,7 +29,7 @@ priv shareable extern service Native {
     @target(os: "macos")
     fn rename_mac(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 = "renamex_np"
     @target(os: "macos")
-    fn attributes(fd: i32, names: u64, size: u64, options: i32) -> i64 = "flistxattr"
+    fn attributes(fd: i32, mut names: [u8], options: i32) -> i64 = "flistxattr"
     @target(os: "windows")
     fn duplicate(dst: u64, code: u32, input: Extents, size: u32, output: u64, capacity: u32,
         mut returned: u32, overlapped: u64) -> i32 = "DeviceIoControl"
@@ -38,6 +38,17 @@ priv shareable extern service Native {
 priv fn free_sha1(move state: Sha1State) needs { Native } {
     let Sha1State { raw } = move state
     if std.os.target() is .Linux | .MacOs { Native.sha1_free(raw) }
+}
+
+priv fn plain_metadata(fd: std.os.Fd, raw: std.sys.CStat) -> bool needs { Native } {
+    if std.os.target() is .MacOs {
+        if std.sys.stat_flags(raw) != 0 { return false }
+        let names = [0u8; 64]
+        let n = Native.attributes(fd.borrow().raw_fd(), mut names, 0)
+        let system = "com.apple.provenance\0"
+        return n == 0 || (n == system.len().to_i64() && std.bytes.eq(names[..system.len()], system))
+    }
+    true
 }
 
 priv fn clone_blocks(src: std.os.Fd, dst: std.os.Fd, size: u64) -> bool
@@ -68,7 +79,8 @@ priv fn clone_file(from: str, to: str, mode: u32, tracked: bool) -> bool
     let info = std.sys.Fs.stat_fd(src)?
     if info.kind != .File || info.len == 0 { return false }
     if std.os.target() is .MacOs {
-        if (info.mode.to_u32() & 3584) != 0 || (tracked && Native.attributes(src.borrow().raw_fd(), 0, 0, 0) != 0) {
+        let raw = src.fstat() ?? return false
+        if (info.mode.to_u32() & 3584) != 0 || (tracked && !plain_metadata(src, raw)) {
             return false
         }
         let cloned = std.os.clone_file_fd_to_path(src, to) catch {

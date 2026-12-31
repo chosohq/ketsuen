@@ -8,7 +8,7 @@ priv fn add_hint(mut data: std.bytes.Bytes, file: Seed, before: std.sys.Stat, ra
     let info = std.sys.stat_meta(raw)
     let same = before.file_id().is_some() && before.file_id() == info.file_id()
     let stable = info.len == before.len && info.modified == before.modified && info.mode == before.mode
-        && (file.name.contains("/") && info.changed == before.changed || !file.name.contains("/"))
+        && (!file.name.contains("/") || info.changed == before.changed)
     if !cacheable(info.kind == .File && info.nlink == 1, same, stable, (info.mode & 64 != 0) == file.executable) {
         return false
     }
@@ -89,12 +89,11 @@ priv fn install_cache(target: Checkout, original: std.sys.Stat, files: Vec<Seed>
     }
     let index = at(target.admin, "index")
     let lock = "$index.lock"
-    let fd = std.sys.Fs.open(lock, .CreateNew)?
-    defer std.os.unlink_quiet(lock)
-    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.link_os(std.path.OsPath.from_str(output), std.path.OsPath.from_str(lock))?
+    errdefer std.os.unlink_quiet(lock)
     if original.kind != .File || original.file_id().is_none() || original != std.sys.Fs.lstat(index)? {
-        return false
+        fail std.sys.io(.Invalid, "destination index changed: $index")
     }
-    std.sys.Fs.rename(output, index)?
+    std.sys.Fs.rename(lock, index)?
     true
 }

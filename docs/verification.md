@@ -28,14 +28,17 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K07 | [Standby handoff](../ready.blood) | All 16 combinations of matching commit, detached state, clean state and absent destination | 17 | 16 |
 | K08 | [Stat hint](../stat_cache.blood) | All combinations of regular single-link file, matching identity, stable metadata and matching executable bit | 17 | 16 |
 | K09 | [LF conversion](../blob.blood) | Plain and LF-attributed chunks, each empty, LF-only, CRLF or ending at a CR boundary | 9 | 8 |
+| K10 | [Linux clone cost](../blob.blood) | Root and nested files at 0, 1, 4,095, 4,096 and 4,097 bytes | 11 | 10 |
+| K11 | [APFS batching](../directories.blood) | Leaf and branching groups with 0, 3, 4, 128 and 129 files at a split limit of 128 | 11 | 10 |
 
-The nine graphs cover **143 states and 134 edges**. They prove the stated
+The eleven graphs cover **165 states and 154 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
 libraries, FFI boundary, or Git index format. K08 models admission after
 content verification, never stat-only trust. K09 excludes CR even at the
-end of a buffer; Git handles any such LF-attributed file.
+end of a buffer; Git handles any such LF-attributed file. K11 models the
+threshold for attempting a batch, not the recursive filesystem inspection.
 
 ## Native behavior
 

@@ -11,9 +11,13 @@ priv enum Rule {
     Handoff,
     StatCache,
     Conversion,
+    CloneCost,
+    Batch,
 }
 
-priv const RULES: [Rule; 9] = [.Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion]
+priv const RULES: [Rule; 11] = [
+    .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
+]
 
 priv fn Rule.id(rule: Rule) -> str {
     match rule {
@@ -26,6 +30,8 @@ priv fn Rule.id(rule: Rule) -> str {
         .Handoff => "K07",
         .StatCache => "K08",
         .Conversion => "K09",
+        .CloneCost => "K10",
+        .Batch => "K11",
     }
 }
 
@@ -40,6 +46,8 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .Handoff => 16,
         .StatCache => 16,
         .Conversion => 8,
+        .CloneCost => 10,
+        .Batch => 10,
     }
 }
 
@@ -54,6 +62,8 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .Handoff => n == 15,
         .StatCache => n == 15,
         .Conversion => n != 5 && n != 7,
+        .CloneCost => n == 3 || n >= 5,
+        .Batch => n >= 4 && n != 8,
     }
 }
 
@@ -93,6 +103,14 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
         .Conversion => {
             let chunks = ["", "hello\n", "a\r\nb", "end\r"]
             unchanged_text(n & 1 != 0, chunks[n / 2])
+        },
+        .CloneCost => {
+            let sizes = [0u64, 1u64, 4095u64, 4096u64, 4097u64]
+            worth_cloning(sizes[n / 2], n & 1 != 0)
+        },
+        .Batch => {
+            let counts = [0u64, 3u64, 4u64, 128u64, 129u64]
+            batch_candidate(counts[n / 2], 128, n & 1 != 0)
         },
     }
 }
@@ -162,7 +180,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 9
+        assert proved == 11
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }

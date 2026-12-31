@@ -85,6 +85,13 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     std.sys.write_text("$src/win", "hello\n")?
     std.sys.write_text("$src/keyword", "$$Id$$\n")?
     std.sys.Fs.make_dir_all("$src/dir/sub")?
+    std.sys.Fs.make_dir_all("$src/group/deep")?
+    std.sys.Fs.make_dir_all("$src/mixed")?
+    for i in 0..5 {
+        std.sys.write_text("$src/group/deep/file-$i", "group $i\n")?
+        std.sys.write_text("$src/mixed/file-$i", "mixed $i\n")?
+    }
+    std.sys.write_text("$src/group/root", "root\n")?
     std.sys.write_text("$src/dir/sub/clean.md", "normal\n")?
     std.sys.write_text("$src/dir/sub/edited.md", "before\n")?
     std.sys.write_text("$src/dir/sub/cr.md", "first\nsecond\n")?
@@ -104,6 +111,9 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     std.sys.write_text("$src/change", "modified!")?
     std.sys.write_text("$src/dir/sub/edited.md", "altered")?
     std.sys.write_text("$src/dir/sub/cr.md", "first\r\nsecond\r\n")?
+    std.sys.write_text("$src/group/deep/file-2", "DIRTY 2\n")?
+    std.sys.write_text("$src/mixed/private", "must stay local")?
+    if !(std.os.target() is .Windows) { std.sys.Fs.symlink("private", "$src/mixed/alias")? }
     overwrite("$src/large-copy", "different")?
     std.sys.write_text("$src/.env", "local-only")?
     std.sys.write_text("$src/other.local", "not opted in")?
@@ -123,12 +133,17 @@ priv fn exercise(repo: Fixture, require_clone: bool)
         if !(std.os.target() is .Windows) {
             require(added.stderr.contains("\"stat_cache\":true"), "private index fast path was not used")?
         }
+        if std.os.target() is .MacOs {
+            require(!added.stderr.contains("\"batched\":0"), "APFS directory clone path not used")?
+        }
         if std.os.target() is .Linux {
             let extents = success(invoke(repo, dest, "filefrag", ["-v", "large"])?)?
             require(extents.stdout.contains("shared"), "no shared extent in tracked file")?
         }
     }
     require(std.sys.Fs.read_text("$dest/change")? == "committed", "dirty source leaked")?
+    require(std.sys.Fs.read_text("$dest/group/deep/file-2")? == "group 2\n", "dirty directory member leaked")?
+    require(!std.sys.Fs.exists("$dest/mixed/private")? && !std.sys.Fs.exists("$dest/mixed/alias")?, "extra directory content leaked")?
     require(std.sys.Fs.read_text("$dest/large-copy")? == blob, "duplicate blob reused a dirty source")?
     require(std.sys.Fs.read_text("$dest/win")? == "hello\r\n", "checkout conversion lost")?
     require(std.sys.Fs.read_text("$dest/keyword")?.starts_with("$$Id: "), "ident expansion lost")?
@@ -172,6 +187,12 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     require(std.sys.Fs.read_text("${repo.base}/old/change")? == "original", "wrong target revision")?
     let _ = cli(repo, ["remove", "-f", "../old"])?
     require(std.sys.Fs.read_text("$src/change")? == "modified!", "source changed")?
+    let _ = git(repo, src, ["config", "core.autocrlf", "true"])?
+    let plain = cli(repo, ["add", "-q", "--detach", "../plain"])?
+    require(plain.stderr.contains("\"stat_cache\":false") && plain.stderr.contains("\"tracked\":0"), "incompatible config seeded")?
+    require(git(repo, "${repo.base}/plain", ["status", "--porcelain"])?.is_empty(), "dirty Git fallback")?
+    let _ = cli(repo, ["remove", "-f", "../plain"])?
+    let _ = git(repo, src, ["config", "core.autocrlf", "false"])?
     let native = invoke(repo, src, "git", ["worktree", "remove", "../missing"])?
     let other = invoke(repo, src, repo.cli, ["remove", "../missing"])?
     require(other.status == native.status && other.stderr == native.stderr, "passthrough changed git errors")?

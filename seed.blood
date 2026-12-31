@@ -11,6 +11,7 @@ priv struct Seed {
     priv executable: bool
     priv sample: u64
     priv lf: bool
+    priv batched: bool = false
 }
 
 priv fn compatible(dir: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
@@ -71,7 +72,7 @@ priv fn plan_files(root: str, target: Checkout, listing: str, temp: str) -> Vec<
         if cursor >= entries.len() || !can_seed(regular(header), entries[cursor] == row, safe_name(name))
             || name.contains("\n") || name.contains("\r") || (split != 51 && split != 75) { continue }
         let parent: view str = name[0..(std.text.rfind(name, "/") ?? 0)]
-        if parent != previous {
+        if !(std.os.target() is .MacOs) && parent != previous {
             if !(parents(root, name, false) ?? false) || !parents(temp, name, true)? { continue }
             previous = parent
         }
@@ -138,8 +139,10 @@ priv fn seed(root: str, target: Checkout, mut report: Report)
     let listing = candidates(dest)?
     let files = plan_files(root, target, listing, temp)?
     if files.is_empty() { return }
+    if std.os.target() is .MacOs { batch_directories(root, temp, mut files)? }
     let staged = stage_files(root, temp, files)
     if std.os.target() is .Windows { verify_windows(dest, temp, files, mut staged)? }
+    if !staged.any({ entry => entry.is_some() }) { return }
     for i in 0..files.len() {
         let file = files[i]
         if file.sample == i {
@@ -171,9 +174,9 @@ priv fn seed(root: str, target: Checkout, mut report: Report)
         if staged[i] is .Some(info) {
             report.tracked += 1
             report.tracked_bytes += info.len
+            if files[i].batched { report.batched += 1 }
         }
     }
-    if report.tracked == 0 { return }
     if !(std.os.target() is .Windows) {
         report.stat_cache = install_cache(target, original, files, staged) ?? false
     }

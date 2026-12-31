@@ -4,6 +4,10 @@ priv fn unchanged_text(lf: bool, chunk: [u8]) -> bool {
     !lf || std.bytes.find_byte(chunk, 0, chunk.len, 13) == chunk.len
 }
 
+priv fn worth_cloning(size: u64, nested: bool) -> bool {
+    size != 0 && (nested || size >= 4096)
+}
+
 priv fn stream_blob(fd: std.os.Fd, size: u64, lf: bool, mut buffer: std.bytes.Bytes, update: [u8] -> ())
     -> bool needs { std.os.Libc } fails { std.os.Errno } {
     buffer.clear()
@@ -49,7 +53,9 @@ priv fn check_blob(fd: std.os.Fd, file: Seed, size: u64, mut buffer: std.bytes.B
 
 priv fn verify_fd(fd: std.os.Fd, file: Seed, mut buffer: std.bytes.Bytes) -> Option<std.sys.Stat>
     needs { Native, std.os.Libc } fails { std.os.Errno } {
-    let info = std.sys.stat_meta(fd.fstat()?)
+    let raw = fd.fstat()?
+    let info = std.sys.stat_meta(raw)
+    if file.batched && ((info.mode.to_u32() & 4095) != file.mode || !plain_metadata(fd, raw)) { return .None }
     if info.kind != .File || info.nlink != 1 || info.len == 0 || !check_blob(fd, file, info.len, mut buffer)? {
         return .None
     }
@@ -65,14 +71,14 @@ priv fn stage_one(root: str, temp: str, file: Seed, mut buffer: std.bytes.Bytes)
         let src = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
         defer std.sys.Fs.close_quiet(move src)
         let info = std.sys.Fs.stat_fd(src)?
-        if info.kind != .File || info.len == 0 { return .None }
+        if info.kind != .File || !worth_cloning(info.len, file.name.contains("/")) { return .None }
         let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .ReadWriteCreateNew, file.mode)?
         defer std.sys.Fs.close_quiet(move fd)
         if !clone_blocks(src, fd, info.len)? { return .None }
         std.sys.Fs.set_times_fd(fd, .Omit, .At { value: info.modified })?
         return verify_fd(fd, file, mut buffer) ?? .None
     }
-    if !clone_file(from, to, file.mode, true)? { return .None }
+    if !file.batched && !clone_file(from, to, file.mode, true)? { return .None }
     if std.os.target() is .Windows { return .Some(std.sys.Fs.lstat(to)?) }
     let fd = std.sys.Fs.open(to, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
