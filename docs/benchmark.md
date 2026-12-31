@@ -62,7 +62,7 @@ coworktree    2938923 2978488 3029276 3200179 3226162 3337135 3351554 / 2996632 
 ## Standard add on Pulumi
 
 The [APFS comparison](https://github.com/chosohq/ketsuen/actions/workflows/benchmark.yml)
-runs the same checkout protocol on macOS 15 ARM64 using checksum-pinned
+runs the same checkout protocol on macOS ARM64 using checksum-pinned
 Sap 0.3.0 and git-coworktree 0.1.1 releases. Read the four `add` and
 `with status` lines in the final step for that run's medians and samples.
 Sap's published 1.38 s used a different build on an M1 Pro. Use the
