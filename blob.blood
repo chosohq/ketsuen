@@ -31,6 +31,11 @@ priv fn stream_blob(fd: std.os.Fd, size: u64, lf: bool, mut buffer: std.bytes.By
     true
 }
 
+priv fn matches_checked(result: Option<[u8; 20]>, expected: [u8]) -> bool {
+    let .Some(digest) = result else { return false }
+    std.bytes.eq(digest, expected)
+}
+
 priv fn check_blob(fd: std.os.Fd, file: Seed, size: u64, mut buffer: std.bytes.Bytes)
     -> bool needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
     let oid = [0u8; 32]
@@ -41,9 +46,9 @@ priv fn check_blob(fd: std.os.Fd, file: Seed, size: u64, mut buffer: std.bytes.B
         return std.bytes.eq(state.finish(), oid)
     }
     if width != 20 { return false }
-    let state = std.crypto.Sha1.new()
-    if !stream_blob(fd, size, file.lf, mut buffer, { part => state.update(part) })? { return false }
-    std.bytes.eq(state.finish(), oid[..20])
+    let state = CheckedSha1 {}
+    if !stream_blob(fd, size, file.lf, mut buffer, { part => dc_update(mut state, part) })? { return false }
+    matches_checked(dc_finish(move state), oid[..20])
 }
 
 priv fn verify_fd(fd: std.os.Fd, path: [u8], file: Seed, mut buffer: std.bytes.Bytes,
@@ -85,7 +90,16 @@ priv fn stage_one(root: str, temp: str, file: Seed, mut buffer: std.bytes.Bytes)
         return verify_fd(fd, to, file, mut buffer) ?? .None
     }
     if !file.batched && !clone_file(at(root, file.name), to, file.mode, true)? { return .None }
-    if std.os.target() is .Windows { return .Some(std.os.lstat(to) ?? return .None) }
+    if std.os.target() is .Windows {
+        let fd = std.sys.Fs.open(to, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let before = std.sys.Fs.stat_fd(fd)?
+        if before.kind != .File || before.nlink != 1 || before.len == 0 || before.file_id().is_none() { return .None }
+        if !(check_blob(fd, file, before.len, mut buffer) ?? false) { return .None }
+        let after = std.os.lstat(to) ?? return .None
+        if std.sys.stat_meta(after) != before { return .None }
+        return .Some(after)
+    }
     let fd = std.os.open(to, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? return .None
     defer std.os.close_quiet(move fd)
     verify_fd(fd, to, file, mut buffer) ?? .None

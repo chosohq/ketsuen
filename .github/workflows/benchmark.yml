@@ -153,4 +153,5 @@ jobs:
           git init -q "$env:KETSUEN_PULUMI"
           git -C "$env:KETSUEN_PULUMI" fetch -q --depth=1 https://github.com/pulumi/docs.git 430261138aa08539cd598b9269bfe8f82fd49b78
           git -C "$env:KETSUEN_PULUMI" update-ref --no-deref HEAD FETCH_HEAD
+          if ($arch -eq 'Arm64' -and [Environment]::ProcessorCount -ge 4) { $env:KETSUEN_EXPECT_ARM_WORKERS = '16' }
           .\runner.exe --benchmark --pulumi ${{ matrix.sweep && '--workers' || '' }}

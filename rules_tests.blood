@@ -15,11 +15,13 @@ priv enum Rule {
     Batch,
     Workers,
     Run,
+    ArmWorkers,
+    CheckedBlob,
 }
 
-priv const RULES: [Rule; 13] = [
+priv const RULES: [Rule; 15] = [
     .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
-    .Workers, .Run,
+    .Workers, .Run, .ArmWorkers, .CheckedBlob,
 ]
 
 priv fn Rule.id(rule: Rule) -> str {
@@ -37,6 +39,8 @@ priv fn Rule.id(rule: Rule) -> str {
         .Batch => "K11",
         .Workers => "K12",
         .Run => "K13",
+        .ArmWorkers => "K14",
+        .CheckedBlob => "K15",
     }
 }
 
@@ -55,6 +59,8 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .Batch => 10,
         .Workers => 12,
         .Run => 18,
+        .ArmWorkers => 20,
+        .CheckedBlob => 4,
     }
 }
 
@@ -73,6 +79,8 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .Batch => n >= 4 && n != 8,
         .Workers => n == 4 || n == 6 || n == 8 || n == 10,
         .Run => n < 16,
+        .ArmWorkers => n == 14 || n == 15 || n == 18 || n == 19,
+        .CheckedBlob => n == 3,
     }
 }
 
@@ -130,6 +138,17 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
                 24u64, 64u64, 104u64, 32u64, 72u64, 112u64, 120u64]
             let .Some((first, end)) = verification_run(n, 123, 3) else { return false }
             n >= starts.len() || (first == starts[n] && end == (if n == 15 { 123u64 } else { first + 8 }))
+        },
+        .ArmWorkers => {
+            let base = [0u64, 2u64, 3u64, 4u64, 8u64]
+            let sizes = [0u32, 4095u32, 4096u32, 14811u32]
+            arm_workers(base[n / 4], sizes[n % 4]) == 16
+        },
+        .CheckedBlob => {
+            let expected = [0u8; 20]
+            let actual = [0u8; 20]
+            if n & 1 == 0 { actual[19] = 1 }
+            matches_checked(if n & 2 != 0 { .Some(actual) } else { .None }, expected)
         },
     }
 }
@@ -199,7 +218,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 13
+        assert proved == 15
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }

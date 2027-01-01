@@ -61,6 +61,7 @@ priv fn initialize(repo: Fixture, format: str)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.write_text("${repo.base}/empty", "")?
     let _ = git(repo, repo.base, ["init", "-q", "-b", "main", "--object-format=$format", "source"])?
+    require(git(repo, repo.source, ["rev-parse", "--show-object-format"])?.trim() == format, "wrong Git object format")?
     let _ = git(repo, repo.source, ["config", "core.autocrlf", "false"])?
     let _ = git(repo, repo.source, ["config", "user.name", "Ketsuen fixture"])?
     let _ = git(repo, repo.source, ["config", "user.email", "fixture@example.invalid"])?
@@ -157,6 +158,8 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     if require_clone { require(diagnosis.stdout.contains("\"clone\":true"), "clone probe failed")? }
     let index_before = std.sys.Fs.read("$src/.git/index")?
     let added = cli(repo, ["add", "-q", "-b", "topic", "--lock", "--reason", "keep me", "../feature 日本語"])?
+    require(git(repo, src, ["rev-parse", "--show-object-format"])? == git(repo, dest, ["rev-parse", "--show-object-format"])?,
+        "checkout changed object format")?
     require(index_before == std.sys.Fs.read("$src/.git/index")?, "source index changed")?
     std.sys.Stdio.write_out(added.stderr)?
     require(added.stderr.contains("\"included\":2"), "ignored entries were not included")?
@@ -235,6 +238,10 @@ priv fn exercise(repo: Fixture, require_clone: bool)
     let _ = git(repo, src, ["config", "core.autocrlf", "false"])?
     if std.os.target() is .Windows {
         std.sys.Fs.rename("$src/.worktreeinclude", "$src/disabled")?
+        let ordinary = cli(repo, ["add", "-q", "--detach", "../ordinary"])?
+        require(!ordinary.stderr.contains("\"workers\":16,"), "expanded the worker pool on a small worktree")?
+        require(git(repo, "${repo.base}/ordinary", ["status", "--porcelain"])?.is_empty(), "dirty Windows checkout")?
+        let _ = cli(repo, ["remove", "-f", "../ordinary"])?
         let _ = git(repo, src, ["config", "checkout.workers", "1"])?
         let configured = cli(repo, ["add", "-q", "--detach", "../configured"])?
         require(configured.stderr.contains("\"workers\":0"), "overrode configured worker count")?

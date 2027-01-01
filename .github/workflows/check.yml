@@ -51,24 +51,30 @@ jobs:
           echo "$RUNNER_TEMP/sdk" >> "$GITHUB_PATH"
       - name: Check, prove, build and exercise the CLI
         run: bash scripts/check
-      - name: Verify real shared extents on XFS
+      - name: Verify real shared extents on XFS and Btrfs
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y xfsprogs
-          truncate -s 1G "$RUNNER_TEMP/xfs.img"
-          mkfs.xfs -q -m reflink=1 "$RUNNER_TEMP/xfs.img"
-          export KETSUEN_TEST_DIR="$RUNNER_TEMP/xfs"
-          mkdir "$KETSUEN_TEST_DIR"
-          sudo mount -o loop "$RUNNER_TEMP/xfs.img" "$KETSUEN_TEST_DIR"
-          trap 'sudo umount "$KETSUEN_TEST_DIR"' EXIT
-          sudo chown "$(id -u)" "$KETSUEN_TEST_DIR"
+          sudo apt-get install -y xfsprogs btrfs-progs
           cd tools
-          blood run -- --require-clone
+          for fs in xfs btrfs; do
+            image="$RUNNER_TEMP/$fs.img"
+            truncate -s 1G "$image"
+            if [[ "$fs" == xfs ]]; then mkfs.xfs -q -m reflink=1 "$image"; else mkfs.btrfs -q "$image"; fi
+            export KETSUEN_TEST_DIR="$RUNNER_TEMP/$fs"
+            mkdir "$KETSUEN_TEST_DIR"
+            sudo mount -t "$fs" -o loop "$image" "$KETSUEN_TEST_DIR"
+            trap 'sudo umount "$KETSUEN_TEST_DIR"' EXIT
+            sudo chown "$(id -u)" "$KETSUEN_TEST_DIR"
+            findmnt "$KETSUEN_TEST_DIR"
+            blood --frozen run -- --require-clone
+            sudo umount "$KETSUEN_TEST_DIR"
+            trap - EXIT
+          done
       - name: Bundle binary, documentation and license
         run: |
           mkdir dist
-          tar -czf "dist/ketsuen-${{ matrix.platform }}.tar.gz" git-ketsuen README.md LICENSE
+          tar -czf "dist/ketsuen-${{ matrix.platform }}.tar.gz" git-ketsuen README.md LICENSE NOTICE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ketsuen-${{ matrix.platform }}
@@ -120,6 +126,7 @@ jobs:
             git-ketsuen.exe
             README.md
             LICENSE
+            NOTICE
           if-no-files-found: error
 
   windows-arm64:
@@ -156,4 +163,5 @@ jobs:
             git-ketsuen.exe
             README.md
             LICENSE
+            NOTICE
           if-no-files-found: error

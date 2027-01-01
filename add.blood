@@ -73,11 +73,29 @@ priv fn checkout_workers(width: u64, configured: bool) -> u64 {
     std.num.min(width, 8u64)
 }
 
-priv fn fallback_workers(root: str) -> u64 needs { std.sys.Process, std.tasks.Tasks } {
+priv fn arm_workers(base: u64, entries: u32) -> u64 {
+    if base >= 4 && entries >= 4096 { return 16 }
+    base
+}
+
+priv fn index_entries(admin: str) -> u32 needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(at(admin, "index"), .ReadNonBlockNoFollow) ?? return 0
+    defer std.sys.Fs.close_quiet(move fd)
+    if (std.sys.Fs.stat_fd(fd) ?? return 0).kind != .File { return 0 }
+    let header = std.sys.Fs.read_exact_at(fd, 0, 12) ?? return 0
+    if !std.bytes.eq(header[..4], "DIRC") { return 0 }
+    let version = std.bytes.load_u32_be(header, 4)
+    if version < 2 || version > 4 { return 0 }
+    std.bytes.load_u32_be(header, 8)
+}
+
+priv fn fallback_workers(current: Checkout) -> u64 needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } {
     if !(std.os.target() is .Windows) { return 0 }
-    let cmd = git_command(root, ["config", "--get", "checkout.workers"])
+    let cmd = git_command(current.root, ["config", "--get", "checkout.workers"])
     let output = std.sys.Process.run_status(cmd) ?? return 0
-    checkout_workers(std.tasks.Tasks.width(), exit_code(output.status) != 1)
+    let base = checkout_workers(std.tasks.Tasks.width(), exit_code(output.status) != 1)
+    if base == 0 || std.os.host_arch_raw() != .Some(.Aarch64) { return base }
+    arm_workers(base, index_entries(current.admin))
 }
 
 priv fn add(move plan: Add, stats: bool) -> u8
@@ -97,7 +115,7 @@ priv fn add(move plan: Add, stats: bool) -> u8
     let clone = can_clone(current.root, plan.path) ?? false
     let supported_git = supported(line("", ["version"])?)
     if !managed(clone, include, supported_git, false) {
-        let workers = if supported_git { fallback_workers(current.root) } else { 0u64 }
+        let workers = if supported_git { fallback_workers(current) } else { 0u64 }
         if stats { print_stats(.{ workers }) }
         return forward_worktree(workers)?
     }

@@ -38,7 +38,31 @@ Three constraints informed the implementation:
   records the actual filesystem, not just the OS label. No test changes
   security settings or formats the runner's disk.
 
-## Blood-only checkout on Pulumi
+## Windows ARM64 checkout tuning
+
+The [worker sweep at 2928e0f](https://github.com/chosohq/ketsuen/actions/runs/53069937277/job/164335572235)
+ran six rotating trials after a warm-up on one four-CPU Cobalt 100,
+Windows 11 ARM64, native Git 2.56.1.windows.2 and NTFS (4 KiB clusters).
+See the job log for timings in microseconds and the [method](#windows-arm64-worker-sweep).
+
+| Git checkout workers | Median add (s) | Through first tracked status (s) |
+| ---: | ---: | ---: |
+| 2 | 18.870 | 19.177 |
+| 4 | 16.973 | 17.313 |
+| 6 | 14.613 | 14.998 |
+| 8 | 16.645 | 16.943 |
+| 12 | 13.793 | 14.076 |
+| 16 | 11.912 | 12.166 |
+
+16 workers beat 4 in five of six rounds, cutting median time through status
+by 29.7% on this runner. The four workers in the traced warm-up lasted
+5.71, 6.84, 16.34 and 18.06 seconds. The slowest held up the checkout.
+The 4,096-entry cutoff is a conservative heuristic, not a measured crossover.
+The count comes from the first 12 bytes of the source index, never from a
+scan of every file. Unreadable, split or sparse indexes can underestimate
+the work. Git still handles the target revision and owns the index.
+
+## Historical: before native SHA-1 collision detection and ARM64 tuning
 
 [fef8427](https://github.com/chosohq/ketsuen/commit/fef8427d24f4f0b5db9f995c7554823f4b840f63ed6aae9d50ed61357b35487b)
 includes the APFS scheduler and lock ownership checks. Compare the

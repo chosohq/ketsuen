@@ -166,8 +166,9 @@ priv fn seed(root: str, target: Checkout, mut report: Report) -> Option<(std.sys
     profile_step(mut last, "directories")
     let staged = stage_files(root, temp, files)
     profile_step(mut last, "workers")
-    if std.os.target() is .Windows || std.sys.Env.var("KETSUEN_VERIFY_GIT") == .Some("1") {
+    if std.sys.Env.var("KETSUEN_VERIFY_GIT") == .Some("1") {
         verify_with_git(dest, temp, files, mut staged)?
+        profile_step(mut last, "Git verification")
     }
     if !staged.any({ entry => entry.is_some() }) { return .None }
     for i in 0..files.len() {

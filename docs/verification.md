@@ -32,8 +32,10 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K11 | [APFS batching](../directories.blood) | Leaf and branching groups with 0, 3, 4, 128 and 129 files at a split limit of 128 | 11 | 10 |
 | K12 | [Windows checkout parallelism](../add.blood) | Widths 0, 1, 2, 4, 8 and 64 with and without explicit configuration | 13 | 12 |
 | K13 | [Verification runs](../blob.blood) | Each of 16 tickets for 123 files across three lanes, plus two exhausted tickets | 19 | 18 |
+| K14 | [ARM64 checkout width](../add.blood) | Base widths 0, 2, 3, 4 and 8 with 0, 4,095, 4,096 and 14,811 index entries | 21 | 20 |
+| K15 | [Checked SHA-1 admission](../blob.blood) | A rejected or available digest crossed with a matching or differing final byte | 5 | 4 |
 
-The thirteen graphs cover **197 states and 184 edges**. They prove the stated
+The fifteen graphs cover **223 states and 208 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -46,6 +48,32 @@ cap and real Windows fixtures preserve a user-configured single worker.
 K13 checks the expected start and exclusive end of each run. A separate
 test checks that every file is covered exactly once for all 0–257 files
 and 1–12 lanes. This tests the mapping, not thread interleavings.
+K14 uses the source index entry count only as a scheduling hint; an explicit
+worker setting or a failed config lookup leaves the override disabled.
+K15 proves the acceptance decision, not the cryptography.
+
+## Blob verification
+
+Like [git-coworktree 0.1.1](https://github.com/dwisiswant0/git-coworktree/blob/v0.1.1/verify.go#L54-L96),
+Ketsuen rejects a clone when SHA-1 collision detection fires. The
+[streaming implementation](../sha1dc.blood) and [check tables](../sha1dc_checks.blood)
+are a Blood adaptation of the MIT-licensed
+[Stevens–Shumow SHA1DC code shipped with Git](https://github.com/git-for-windows/git/tree/730154c22e58a84361cf27e1c3a7fdfaee756f69/sha1dc).
+See [NOTICE](../NOTICE). No separately linked digest library or generator
+is required. The check tables correspond to `ubc_check.c` (SHA-256
+`7b0db83569ba82965dc0d16e51e9ad85167cdfdab343f9a02c2c475bfdd93956`).
+The detector returns no digest on a collision. It never writes a substitute
+object ID. Ordinary SHA-1 blobs retain Git's 20-byte IDs. SHA-256 uses
+`std.crypto.Sha256` directly, with 32-byte IDs. Both include Git's
+`blob <size>` and NUL header. Index trailers are checksums of local
+metadata, not blob admission decisions.
+
+[Detector tests](../sha1dc_tests.blood) cover every two-part split for
+messages 0–260 bytes long, a million-byte stream and both
+[Git regression fixtures](https://github.com/git-for-windows/git/blob/730154c22e58a84361cf27e1c3a7fdfaee756f69/t/t0013-sha1dc.sh):
+`t/t0013/sha-mbles-1.bin` and the first 320 bytes of `t/t0013/shattered-1.pdf`.
+The fixtures exercise the raw detector, not Git blobs with a different
+header. These checks do not constitute an independent cryptographic audit.
 
 ## Native behavior
 
@@ -84,8 +112,8 @@ kinds returned by the open directory descriptor. A second APFS fixture
 checks 135 Unicode paths with repeated basenames across adjacent and
 nested directories. Exactly 132 must be verified in directory clones,
 and Git must restore the three same-size dirty entries.
-On both x86-64 and ARM64 Linux,
-CI runs a second pass on a reflink-enabled loop-mounted XFS volume and requires `filefrag` to report
+On both x86-64 and ARM64 Linux, CI runs the clone-required fixtures
+on loop-mounted XFS and Btrfs volumes and requires `filefrag` to report
 shared extents. To run that pass locally on an existing volume:
 
 ```sh

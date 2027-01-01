@@ -94,8 +94,10 @@ installation, copy the executable into a directory already on your user PATH.
 | Windows 10/11 x64 and Windows 11 ARM64 | Best-effort `FSCTL_DUPLICATE_EXTENTS_TO_FILE` on compatible volumes such as ReFS | Same fallback, including ordinary NTFS |
 
 Blood's Windows toolchain is experimental. On Windows without cloning or
-includes, Ketsuen asks Git to use up to eight checkout workers for this
-command only. Git decides whether the checkout is large enough. An existing
+includes, Ketsuen asks Git for one checkout worker per available CPU, up
+to eight, for this command only. On ARM64 with at least four available
+CPUs and 4,096 source index entries it requests 16 instead. More workers
+can overlap disk waits. Git still applies its parallelism threshold. An existing
 `checkout.workers` setting wins, including `1`. `KETSUEN_NATIVE=1` bypasses
 this tuning. Cloning is volume- and file-dependent: try
 `git ketsuen doctor --json /path/to/existing/directory` on the intended
@@ -175,8 +177,8 @@ checkout. Standalone `include` returns a failure status on errors.
    time when its entire inventory matches. Check the clone again for
    extra entries, special files and links. Bounded Blood workers hash the
    **cloned bytes** as Git blobs and check metadata before and after reading.
-   Unix uses Blood's standard SHA-1 and SHA-256. Windows batches hashes through
-   Git. Repeated plain blobs of the same mode can reuse one verified sample
+   Ketsuen uses a Blood SHA-1 collision detector and Blood's standard SHA-256.
+   Repeated plain blobs of the same mode can reuse one verified sample
    by reflinking it to distinct inodes. Git writes rejected files. Linux
    leaves root files smaller than 4 KiB to Git: individually reflinking
    and renaming them can cost more than writing their contents.
@@ -197,10 +199,23 @@ The managed path expects UTF-8 names and never patches the source index.
 The extra index operations may trigger `post-index-change` more often than
 native Git. A failing `post-checkout` keeps the worktree and returns failure.
 
-**SHA-1 repositories:** Blood computes Git blob IDs for compatibility,
-without Git's optional SHA1DC collision detector. Use `KETSUEN_VERIFY_GIT=1`
-to also verify staged samples with your installed Git before publication,
-or `KETSUEN_NATIVE=1` for Git alone. Use trusted local worktrees. Do not concurrently replace directories or
+### SHA-1 and SHA-256
+
+Ketsuen follows the repository's object format automatically. Check it
+with `git rev-parse --show-object-format`. A SHA-256 repository uses
+64-character IDs, including in linked worktrees. For a new repository use
+`git init --object-format=sha256`. [GitHub's SHA-256 support](https://docs.github.com/en/repositories/creating-and-managing-repositories/about-repositories#about-sha-256-repositories)
+is in public preview; use Git 2.41+ to clone an empty SHA-256 repository.
+
+For SHA-1, workers check the Git blob stream for known collision patterns
+while computing its ID. Ketsuen discards suspicious clones and lets Git
+write the committed version. This [Blood port](docs/verification.md#blob-verification)
+is not an audit or a guarantee against future attacks. It does **not**
+make SHA-1 as strong as SHA-256. Set `KETSUEN_VERIFY_GIT=1` for an additional
+read with the installed Git before publication, or `KETSUEN_NATIVE=1`
+for Git alone.
+
+Use trusted local worktrees. Do not concurrently replace directories or
 change checkouts during a run. If checkout is interrupted, inspect
 `git worktree list --porcelain` and the new directory before unlocking or
 removing it. Ketsuen does not recursively delete an incomplete worktree
