@@ -34,12 +34,9 @@ priv fn batch_candidate(count: u64, limit: u64, leaf: bool) -> bool {
     count >= 4 && (count <= limit || leaf)
 }
 
-priv fn exact_group(dir: str, files: Vec<Seed>, group: Group, mode: u32, source: bool, depth: u64) -> bool
+priv fn exact_group(handle: std.os.DirFd, files: Vec<Seed>, group: Group, mode: u32, source: bool, depth: u64) -> bool
     needs { std.os.Libc, Native } {
     if depth > 32 { return false }
-    let fd = std.os.open(dir, NOFOLLOW_ANY | std.os.o_directory(), 0) ?? return false
-    let handle = std.os.DirFd.from_raw(std.os.into_raw(move fd))
-    defer std.os.DirFd.close_quiet(move handle)
     let raw = handle.borrow().fstat() ?? return false
     if (std.sys.stat_mode(raw).to_u32() & 4095) != mode || !plain_metadata(handle.raw_fd(), raw) { return false }
     let listing = handle.list_dir() ?? return false
@@ -56,7 +53,7 @@ priv fn exact_group(dir: str, files: Vec<Seed>, group: Group, mode: u32, source:
             if child >= children.len() { return false }
             let sub = children[child]
             let expected = directory_name(files, sub, group.prefix)
-            if entry.name != expected || !exact_group(at(dir, entry.name), files, sub, mode, source, depth + 1) { return false }
+            if entry.name != expected { return false }
             child += 1
         } else {
             if entry.kind != .File { return false }
@@ -71,7 +68,22 @@ priv fn exact_group(dir: str, files: Vec<Seed>, group: Group, mode: u32, source:
         }
     }
     while file < group.end && files[file].name[group.prefix..].contains("/") { file += 1 }
-    file == group.end && child == children.len()
+    if file != group.end || child != children.len() { return false }
+    for sub in children {
+        let name = directory_name(files, sub, group.prefix)
+        let nested = handle.open_dir_at_nofollow(name) ?? return false
+        defer std.os.DirFd.close_quiet(move nested)
+        if !exact_group(nested, files, sub, mode, source, depth + 1) { return false }
+    }
+    true
+}
+
+priv fn exact_directory(dir: str, files: Vec<Seed>, group: Group, mode: u32, source: bool) -> bool
+    needs { std.os.Libc, Native } {
+    let fd = std.os.open(dir, NOFOLLOW_ANY | std.os.o_directory(), 0) ?? return false
+    let handle = std.os.DirFd.from_raw(std.os.into_raw(move fd))
+    defer std.os.DirFd.close_quiet(move handle)
+    exact_group(handle, files, group, mode, source, 0)
 }
 
 priv fn try_group(root: str, temp: str, files: Vec<Seed>, group: Group, mode: u32, limit: u64) -> bool
@@ -80,18 +92,19 @@ priv fn try_group(root: str, temp: str, files: Vec<Seed>, group: Group, mode: u3
     let source = at(root, prefix)
     let stage = at(temp, prefix)
     if !real_dir(source)? { fail std.sys.io(.Invalid, "unsafe source directory: $prefix") }
-    let input = std.os.open(source, NOFOLLOW_ANY | std.os.o_directory(), 0) catch {
-        std.os.Errno { code } => fail std.sys.io_of(code, source),
-    }
-    defer std.os.close_quiet(move input)
     let count = group.end - group.first
-    if batch_candidate(count, limit, count > limit && groups(files, group).is_empty())
-        && exact_group(source, files, group, mode, true, 0)
-        && (std.os.clone_file_fd_to_path(input, stage) ?? false) {
-        if !exact_group(stage, files, group, mode, false, 0) {
-            fail std.sys.io(.Invalid, "unexpected contents in cloned directory $prefix")
+    if batch_candidate(count, limit, count > limit && groups(files, group).is_empty()) {
+        let fd = std.os.open(source, NOFOLLOW_ANY | std.os.o_directory(), 0) catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, source),
         }
-        return true
+        let dir = std.os.DirFd.from_raw(std.os.into_raw(move fd))
+        let exact = exact_group(dir, files, group, mode, true, 0)
+        let input = std.os.from_raw(std.os.DirFd.into_raw(move dir))
+        defer std.os.close_quiet(move input)
+        if exact && (std.os.clone_file_fd_to_path(input, stage) ?? false) {
+            if exact_directory(stage, files, group, mode, false) { return true }
+            discard_staged(stage)?
+        }
     }
     std.sys.Fs.create_dir(stage)?
     false

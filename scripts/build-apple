@@ -2,6 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
+if [[ $(uname -s)-$(uname -m) != Darwin-arm64 ]]; then
+  echo 'The accelerated Apple build requires a native Apple Silicon host.' >&2
+  exit 1
+fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 rev=c3b7430d145ebedb7248e0b92a86780d14c8c211
@@ -32,4 +36,6 @@ if [[ ${1:-} == --check ]]; then
   blood --frozen lint --dead
   blood --frozen test --engine native --release --show-output
 fi
-blood --frozen build --release -o "$root/git-ketsuen"
+blood --frozen build --release -o git-ketsuen
+./git-ketsuen doctor --json "$stage" | grep -q '"sha1_verifier":"apple-sha1"'
+mv git-ketsuen "$root/git-ketsuen"

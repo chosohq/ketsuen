@@ -56,10 +56,9 @@ priv fn inspect_clone(fd: std.os.Fd, file: Seed) -> Option<std.sys.Stat> from {}
     let raw = fd.fstat()?
     let info = std.sys.stat_meta(raw)
     if info.kind != .File || info.nlink != 1 { return .None }
-    if file.batched {
-        if (info.mode & 3584) != 0 || !plain_metadata(fd.borrow().raw_fd(), raw) { return .None }
+    if std.os.target() is .MacOs {
+        if !(apple_file(fd, raw, file.mode) ?? false) { return .None }
         if (info.mode.to_u32() & 511) != file.mode {
-            std.sys.set_file_mode(fd, file.mode) catch { std.sys.IoError { .. } => return .None }
             info = std.sys.stat_meta(fd.fstat()?)
             if (info.mode.to_u32() & 4095) != file.mode { return .None }
         }
@@ -101,8 +100,11 @@ priv fn open_clone(root: str, to: str, file: Seed)
         }
         return .Some(move fd)
     }
-    if !file.batched && !clone_file(at(root, file.name), to, file.mode, true)? { return .None }
-    if std.os.target() is .Windows { return .Some(std.sys.Fs.open(to, .ReadNonBlockNoFollow)?) }
+    if std.os.target() is .Windows {
+        if !clone_file(at(root, file.name), to, file.mode, true)? { return .None }
+        return .Some(std.sys.Fs.open(to, .ReadNonBlockNoFollow)?)
+    }
+    if !file.batched && !clone_apple(at(root, file.name), to, true)? { return .None }
     .Some(std.os.open(to, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? return .None)
 }
 

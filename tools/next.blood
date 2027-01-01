@@ -1,0 +1,44 @@
+namespace ketsuen.tools
+
+priv fn next_checkout(input: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let root = std.sys.Fs.resolve(input)?
+    let tmp = std.r#test.TempDir.new_in(std.sys.Env.var("KETSUEN_TEST_DIR") ?? std.sys.temp_dir(), "next-checkout")?
+    defer std.r#test.TempDir.close_quiet(move tmp)
+    let repo = Fixture { cli: std.sys.Fs.resolve("../git-ketsuen")?, base: tmp.path(), source: tmp.join("source")? }
+    std.sys.write_text("${repo.base}/empty", "")?
+    let head = "91488f9db32a19b02e6756a4bcdb34fa487ef52f"
+    let older = "e35a963b179a1b69b9fe122276f9a992973fd807"
+    let _ = git(repo, repo.base, ["clone", "-q", "--no-checkout", "--local", "--", root.clone(), "source"])?
+    let _ = git(repo, repo.source, ["checkout", "-q", "--detach", head.clone()])?
+    require(git(repo, repo.source, ["rev-parse", "HEAD~200"])?.trim() == older, "unexpected Next.js history")?
+    let diagnosis = cli(repo, ["doctor", "--json"])?
+    require(diagnosis.stdout.contains("\"clone\":true") && diagnosis.stdout.contains("\"sha1_verifier\":\"apple-sha1\""),
+        "Next.js benchmark needs the accelerated APFS build")?
+    std.sys.Stdio.write_out(diagnosis.stdout)?
+    let programs = ["worktree", "ketsuen"]
+    let dest = "${repo.base}/checkout"
+    for rev in ["HEAD", "HEAD~200"] {
+        let expected = if rev == "HEAD" { head } else { older }
+        let tree = git(repo, repo.source, ["rev-parse", "$rev^{tree}"])?
+        for round in 0..11 {
+            for position in 0..2 {
+                let program = programs[(round + position) % 2]
+                let start = std.perf.now_ns()
+                let result = success(invoke(repo, repo.source, "git", [program.clone(), "add", "--detach", "../checkout", rev.clone()])?)?
+                let add = (std.perf.now_ns() - start) / 1000
+                let status = git(repo, dest, ["status", "--porcelain", "--untracked-files=no"])?
+                let ready = (std.perf.now_ns() - start) / 1000
+                require(status.is_empty() && git(repo, dest, ["rev-parse", "HEAD"])?.trim() == expected
+                    && git(repo, dest, ["write-tree"])? == tree, "Next.js checkout mismatch")?
+                if program == "ketsuen" {
+                    require(result.stderr.contains("\"stat_cache\":true") && !result.stderr.contains("falling back"), result.stderr)?
+                    if round == 0 { std.sys.Stdio.write_out(result.stderr)? }
+                }
+                std.sys.Stdio.write_out("$rev,$round,$position,$program,$add,$ready\n")?
+                let _ = git(repo, repo.source, ["worktree", "remove", "../checkout"])?
+            }
+        }
+    }
+    require(git(repo, repo.source, ["status", "--porcelain"])?.is_empty(), "changed Next.js source")?
+}

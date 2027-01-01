@@ -20,6 +20,10 @@ priv shareable extern service Native {
     fn rename_mac(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 = "renamex_np"
     @target(os: "macos")
     fn attributes(fd: i32, mut names: [u8], options: i32) -> i64 = "flistxattr"
+    @target(os: "macos")
+    fn set_flags(fd: i32, flags: u32) -> i32 = "fchflags"
+    @target(os: "windows")
+    fn move_windows(@ptr from: [u16], @ptr to: [u16]) -> i32 = "MoveFileW"
     @target(os: "windows")
     fn duplicate(dst: u64, code: u32, input: Extents, size: u32, output: u64, capacity: u32,
         mut returned: u32, overlapped: u64) -> i32 = "DeviceIoControl"
@@ -36,48 +40,90 @@ priv fn plain_metadata(fd: i32, raw: std.sys.CStat) -> bool needs { Native } {
     true
 }
 
+priv fn extent_prefix(size: u64, alignment: u64) -> u64 {
+    if size >= 4294967296 || (alignment != 4096 && alignment != 65536) { return 0 }
+    size - size % alignment
+}
+
+priv fn clone_extents(src: std.os.Fd, dst: std.os.Fd, length: u64) -> bool needs { Native } {
+    if !(std.os.target() is .Windows) { return false }
+    let result = std.os.with_win32_handle(src.borrow()) { source =>
+        let transfer = Extents { source, length: length.to_i64() }
+        let copied = std.os.with_win32_handle(dst.borrow()) { target =>
+            let returned: u32 = 0
+            Native.duplicate(target, 0x98344, transfer, 32, 0, 0, mut returned, 0) != 0
+        }
+        copied ?? false
+    }
+    result ?? false
+}
+
+priv fn copy_tail(src: std.os.Fd, dst: std.os.Fd, start: u64, size: u64) -> bool needs { std.os.Libc } {
+    let bytes = [0u8; 8192]
+    let pos = start
+    while pos < size {
+        let n = src.pread(mut bytes[..std.num.min(size - pos, bytes.len)], pos) ?? return false
+        if n == 0 || (dst.pwrite(bytes[..n], pos) ?? 0) != n { return false }
+        pos += n
+    }
+    true
+}
+
 priv fn clone_blocks(src: std.os.Fd, dst: std.os.Fd, size: u64) -> bool
-    needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    needs { Native, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     if std.os.target() is .Linux {
         return Native.reflink(dst.borrow().raw_fd(), 0x40049409, src.borrow().raw_fd()) == 0
     }
     if std.os.target() is .Windows {
-        if size == 0 || size >= 2147483648 { return false }
+        let prefix = extent_prefix(size, 4096)
+        if prefix == 0 { return false }
         std.sys.Fs.truncate(dst, size)?
-        let result = std.os.with_win32_handle(src.borrow()) { source =>
-            let transfer = Extents { source, length: size.to_i64() }
-            let copied = std.os.with_win32_handle(dst.borrow()) { target =>
-                let returned: u32 = 0
-                Native.duplicate(target, 0x98344, transfer, 32, 0, 0, mut returned, 0) != 0
-            }
-            copied ?? false
+        if !clone_extents(src, dst, prefix) {
+            let aligned = extent_prefix(size, 65536)
+            if aligned == 0 || aligned == prefix || !clone_extents(src, dst, aligned) { return false }
+            prefix = aligned
         }
-        return result ?? false
+        return prefix == size || copy_tail(src, dst, prefix, size)
     }
     false
 }
 
+priv fn clone_apple(from: str, to: str, tracked: bool) -> bool
+    needs { std.os.Libc } fails { std.sys.IoError } {
+    let src = std.os.open(from, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? return false
+    defer std.os.close_quiet(move src)
+    let raw = src.fstat() ?? return false
+    let info = std.sys.stat_meta(raw)
+    if info.kind != .File || (info.len == 0 && !tracked) || (info.mode & 3584) != 0
+        || std.sys.stat_flags(raw) != 0 { return false }
+    std.os.clone_file_fd_to_path(src, to) catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, to),
+    }
+}
+
+priv fn apple_file(fd: std.os.Fd, raw: std.sys.CStat, mode: u32) -> bool
+    needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    let info = std.sys.stat_meta(raw)
+    if info.kind != .File || info.nlink != 1 || (info.mode & 3584) != 0 || !plain_metadata(fd.borrow().raw_fd(), raw) {
+        return false
+    }
+    if mode != 0 && (info.mode.to_u32() & 511) != mode { std.sys.set_file_mode(fd, mode)? }
+    true
+}
+
 priv fn clone_file(from: str, to: str, mode: u32, tracked: bool) -> bool
     needs { Native, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .MacOs {
+        if !clone_apple(from, to, tracked)? { return false }
+        let fd = std.os.open(to, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? return false
+        defer std.os.close_quiet(move fd)
+        let after = fd.fstat() ?? return false
+        return apple_file(fd, after, mode)?
+    }
     let src = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move src)
     let info = std.sys.Fs.stat_fd(src)?
-    if info.kind != .File || (info.len == 0 && !(tracked && std.os.target() is .MacOs)) { return false }
-    if std.os.target() is .MacOs {
-        let raw = src.fstat() ?? return false
-        if (info.mode.to_u32() & 3584) != 0 || (tracked && !plain_metadata(src.borrow().raw_fd(), raw)) {
-            return false
-        }
-        let cloned = std.os.clone_file_fd_to_path(src, to) catch {
-            std.os.Errno { code } => fail std.sys.io_of(code, to),
-        }
-        if cloned && tracked && (info.mode.to_u32() & 511) != mode {
-            let fd = std.sys.Fs.open(to, .ReadNonBlockNoFollow)?
-            defer std.sys.Fs.close_quiet(move fd)
-            std.sys.set_file_mode(fd, mode)?
-        }
-        return cloned
-    }
+    if info.kind != .File || info.len == 0 { return false }
     let new_mode = if tracked { mode } else { info.mode.to_u32() & 511 }
     let dst = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .ReadWriteCreateNew, new_mode)?
     defer std.sys.Fs.close_quiet(move dst)
@@ -96,6 +142,11 @@ priv fn checkout_mode(path: str, mode: u32) -> u32 needs { std.sys.Fs } fails { 
 }
 
 priv fn move_new(from: str, to: str) -> bool needs { Native } {
+    if std.os.target() is .Windows {
+        let src = std.sys.to_win32_wide_path(from)
+        let dst = std.sys.to_win32_wide_path(to)
+        return Native.move_windows(src.view_of(), dst.view_of()) != 0
+    }
     provide { std.mem.Arena } {
         let src = std.ffi.CStr.from_str(from) ?? return false
         let dst = std.ffi.CStr.from_str(to) ?? return false
@@ -114,8 +165,50 @@ priv fn scratch(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError }
     dir
 }
 
-priv fn clear_scratch(dir: str) needs { std.sys.Fs, std.sys.Stdio } {
-    std.sys.Fs.remove_tree(dir) catch {
+priv fn repairable(kind: std.sys.FileKind, links: u64) -> bool {
+    kind == .Dir || (kind == .File && links == 1)
+}
+
+priv fn unlock_entry(fd: std.os.Fd) -> bool needs { Native, std.os.Libc } {
+    if !(std.os.target() is .MacOs) { return false }
+    let raw = fd.fstat() ?? return false
+    let info = std.sys.stat_meta(raw)
+    if !repairable(info.kind, info.nlink) { return false }
+    let flags = std.sys.stat_flags(raw)
+    if flags & 6 != 0 { let _ = Native.set_flags(fd.borrow().raw_fd(), flags & 0xfffffff9) }
+    if info.kind != .Dir { return false }
+    if info.mode & 448 != 448 { std.os.fchmod(fd.borrow().raw_fd(), 448) ?? return false }
+    true
+}
+
+priv fn unlock_staged(move fd: std.os.Fd, depth: u64) needs { Native, std.os.Libc } {
+    if depth > 128 || !unlock_entry(fd) {
+        std.os.close_quiet(move fd)
+        return
+    }
+    let handle = std.os.DirFd.from_raw(std.os.into_raw(move fd))
+    defer std.os.DirFd.close_quiet(move handle)
+    let entries = handle.list_dir() ?? return
+    for entry in entries {
+        if entry.kind != .Dir && entry.kind != .File { continue }
+        let child = handle.open_at_bytes(entry.name, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? continue
+        unlock_staged(move child, depth + 1)
+    }
+}
+
+priv fn discard_staged(path: str) needs { Native, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(path) catch {
+        e => {
+            if !(std.os.target() is .MacOs) { fail e }
+            let fd = std.os.open(path, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? fail e
+            unlock_staged(move fd, 0)
+            std.sys.Fs.remove_tree(path)?
+        },
+    }
+}
+
+priv fn clear_scratch(dir: str) needs { Native, std.os.Libc, std.sys.Fs, std.sys.Stdio } {
+    discard_staged(dir) catch {
         std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("ketsuen: cannot clean $path: ${kind.message()}"),
     }
 }

@@ -41,8 +41,10 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K20 | [Native return](../streams.blood) | Return codes 0, 1 and 2 crossed with trap codes 0, 1 and −1 | 10 | 9 |
 | K21 | [Multiple stream workers](../streams.blood) | Linux or APFS, one or three CPUs, 15 or 16 files, descriptor limit 23 or 24 | 17 | 16 |
 | K22 | [APFS worker cap](../pipeline.blood) | More than 18 tasks with one or three CPUs, 151 or 152 files, 227 or 228 descriptors, stock or consecutive backend | 17 | 16 |
+| K23 | [Staging repair](../clone.blood) | File, directory, symlink or other crossed with 0, 1 or 2 links | 13 | 12 |
+| K24 | [ReFS extent prefix](../clone.blood) | 4 and 64 KiB alignment at nine sizes including empty, partial, exact and 4 GiB boundaries | 19 | 18 |
 
-The 22 graphs cover **345 states and 323 edges**. They prove the stated
+The 24 graphs cover **377 states and 353 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -80,6 +82,9 @@ each register independently, use the minimum accepted mask, and omit each
 leaf. K20 checks the return contract, not the implementation of the ABI.
 K21 checks when a second worker is possible. K22 checks the additional
 concurrency ceiling for consecutive streams. Tests check the exact caps.
+K23 limits private staging repair to directories and single-link regular
+files; it does not model path races. K24 checks the largest whole-cluster
+prefix below 4 GiB for eligible sizes; native tests cover the tail bytes.
 On glibc x64, `bash scripts/check` includes the [linked tests](../linux/host/dispatch_tests.blood)
 with normal selection and with AVX2 disabled. The v3 library is built
 even on older CPUs but must not execute there. The compiler's target
@@ -185,6 +190,11 @@ kinds returned by the open directory descriptor. A second APFS fixture
 checks 135 Unicode paths with repeated basenames across adjacent and
 nested directories. Exactly 132 must be verified in directory clones,
 and Git must restore the three same-size dirty entries.
+The [metadata fixture](../tools/filesystems.blood) compares checkout modes
+with Git and checks removal with immutable files, directory and file xattrs
+and a read-only directory. [Staging tests](../clone_tests.blood) put these
+conditions directly on private files after creation, without racing a timer.
+Unix CI repeats the native tests and Git fixtures under `umask 077`.
 Clone-required runs also exercise 274 entries spanning empty files, uneven
 streams and buffers across 128 and 256 KiB. The checks compare contents and the index,
 verify `ORIG_HEAD`, edit the result in place and retry with dirty LF files.
@@ -204,8 +214,14 @@ Windows CI exercises the native executable and ordinary copies on x64 and
 ARM64. The x64 job also builds the ARM64 CLI and fixture runner with the
 Windows SDK. The Windows 11 ARM64 job checks the host architecture and both
 PE machine fields before running the fixtures; the policy proofs run on
-the compiler host, not on Windows ARM64. A successful
-NTFS run is **not** evidence of block sharing on ReFS. Use `doctor --json`
+the compiler host, not on Windows ARM64. A successful NTFS run is **not**
+evidence of block sharing on ReFS. On Windows Server x64 the
+[ReFS job step](../scripts/check-refs.ps1) creates disposable, dynamically
+allocated virtual disks with 4 KiB and 64 KiB clusters. It checks the new
+disk's identity before initialization and detaches it in `finally`.
+The `--refs` fixture requires successful block duplication, unaligned tail
+data, ordinary Git handling of small files, no-overwrite includes, clean
+status and write isolation in both object formats. Use `doctor --json`
 on the actual destination and check the `clone` field. A probe confirms a
 successful OS call and independent writes on one test file, not that every
 file will qualify.

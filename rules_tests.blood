@@ -24,12 +24,14 @@ priv enum Rule {
     NativeReturn,
     StreamWidth,
     AppleWidth,
+    StagedRepair,
+    WindowsExtent,
 }
 
-priv const RULES: [Rule; 22] = [
+priv const RULES: [Rule; 24] = [
     .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
     .Workers, .Run, .ArmWorkers, .CheckedBlob, .VectorBlocks, .TargetPlan, .IndexMatch,
-    .CpuTarget, .NativeReturn, .StreamWidth, .AppleWidth,
+    .CpuTarget, .NativeReturn, .StreamWidth, .AppleWidth, .StagedRepair, .WindowsExtent,
 ]
 
 priv fn Rule.id(rule: Rule) -> str {
@@ -56,6 +58,8 @@ priv fn Rule.id(rule: Rule) -> str {
         .NativeReturn => "K20",
         .StreamWidth => "K21",
         .AppleWidth => "K22",
+        .StagedRepair => "K23",
+        .WindowsExtent => "K24",
     }
 }
 
@@ -83,6 +87,8 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .NativeReturn => 9,
         .StreamWidth => 16,
         .AppleWidth => 16,
+        .StagedRepair => 12,
+        .WindowsExtent => 18,
     }
 }
 
@@ -110,6 +116,8 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .NativeReturn => n == 3,
         .StreamWidth => n == 7 || n == 15,
         .AppleWidth => n == 15,
+        .StagedRepair => n == 1 || (n >= 3 && n < 6),
+        .WindowsExtent => (n >= 2 && n < 8) || (n >= 13 && n < 17),
     }
 }
 
@@ -211,6 +219,17 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
             let count = if n & 2 != 0 { 152u64 } else { 151u64 }
             let limit = if n & 4 != 0 { 228u64 } else { 227u64 }
             pipeline_width(cores, count, limit, n & 8 == 0) > 18
+        },
+        .StagedRepair => {
+            let kinds = [std.sys.FileKind.File, .Dir, .Symlink, .Other]
+            repairable(kinds[n / 3], n % 3)
+        },
+        .WindowsExtent => {
+            let sizes = [0u64, 4095, 4096, 65535, 65536, 65537, 2147483648, 4294967295, 4294967296]
+            let cluster = if n < 9 { 4096u64 } else { 65536u64 }
+            let size = sizes[n % 9]
+            let prefix = extent_prefix(size, cluster)
+            prefix > 0 && prefix < 4294967296 && prefix <= size && size - prefix < cluster && prefix % cluster == 0
         },
     }
 }
@@ -321,7 +340,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 22
+        assert proved == 24
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }

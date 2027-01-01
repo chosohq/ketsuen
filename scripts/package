@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C
+version=$(awk -F'"' '/^    version:/ { print $2 }' package.blood)
+compiler=$(awk -F'"' '/^    toolchain:/ { print $2 }' workspace.blood)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ $compiler =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+commit=$(git rev-parse HEAD)
+test "$commit" = "$GITHUB_SHA"
+mkdir dist
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+for platform in linux-x86_64 linux-arm64 macos-arm64 windows-x86_64 windows-arm64; do
+  input="inputs/ketsuen-$platform"
+  name="ketsuen-$version-$platform"
+  case "$platform" in
+    linux-x86_64) expected='ELF 64-bit.*x86-64' ;;
+    linux-arm64) expected='ELF 64-bit.*aarch64' ;;
+    macos-arm64) expected='Mach-O 64-bit.*arm64' ;;
+    windows-x86_64) expected='PE32\+.*x86-64' ;;
+    windows-arm64) expected='PE32\+.*(Aarch64|ARM64)' ;;
+  esac
+  if [[ $platform == windows-* ]]; then
+    binary=git-ketsuen.exe
+    dir=$input
+  else
+    binary=git-ketsuen
+    dir="$stage/$platform"
+    mkdir "$dir"
+    archive="$input/ketsuen-$platform.tar.gz"
+    diff -u <(printf '%s\n' LICENSE NOTICE README.md git-ketsuen) <(tar -tzf "$archive" | sort)
+    tar -xzf "$archive" --no-same-owner -C "$dir"
+    test -x "$dir/$binary"
+  fi
+  for item in "$binary" LICENSE NOTICE README.md; do
+    test -s "$dir/$item" && test ! -L "$dir/$item" || exit 1
+    if [[ $item != "$binary" ]]; then cmp "$item" "$dir/$item"; fi
+  done
+  file -b "$dir/$binary" | grep -Ei "$expected"
+  if [[ $platform == windows-* ]]; then
+    zip -qjX "dist/$name.zip" "$dir"/{git-ketsuen.exe,README.md,LICENSE,NOTICE}
+    unzip -tq "dist/$name.zip"
+  else
+    cp "$archive" "dist/$name.tar.gz"
+  fi
+done
+cd dist
+printf 'Ketsuen %s\nGit commit %s\nBlood %s\nWorkflow run %s, attempt %s\n' \
+  "$version" "$commit" "$compiler" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > BUILD.txt
+sha256sum BUILD.txt *.tar.gz *.zip > SHA256SUMS
+sha256sum --check --strict SHA256SUMS
+printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+{
+  printf '### Ketsuen %s · `%s`\n\n' "$version" "$commit"
+  printf '```text\n'
+  grep . SHA256SUMS
+  printf '```\n'
+} >> "$GITHUB_STEP_SUMMARY"

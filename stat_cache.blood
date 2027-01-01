@@ -119,7 +119,7 @@ priv fn owns_lock(fd: std.os.Fd, path: str) -> bool needs { std.sys.Fs } {
 }
 
 priv fn finish_cached(target: Checkout, original: std.sys.Stat, cache: Hints, quiet: bool) -> u8
-    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
+    needs { Native, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let temp = scratch(target.admin)?
     defer clear_scratch(temp)
     let output = at(temp, "index")

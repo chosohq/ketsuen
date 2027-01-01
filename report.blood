@@ -22,6 +22,7 @@ priv fn print_stats(report: Report) needs { std.sys.Stdio } {
 priv struct Diagnosis {
     priv git: str
     priv platform: str
+    priv sha1_verifier: str
     priv directory: str
     priv clone: bool
     priv managed_add: bool
@@ -29,7 +30,7 @@ priv struct Diagnosis {
 }
 
 priv fn doctor(args: Vec<str>) -> u8
-    needs { Native, std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    needs { Verifier, Native, std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError } {
     let json = args.contains("--json")
     let offset: u64 = if json && args[0] == "--json" { 1 } else { 0 }
@@ -49,12 +50,14 @@ priv fn doctor(args: Vec<str>) -> u8
         .Windows => "windows",
         .Wasm => "wasm",
     }
+    let sha1_verifier = if sha1dc.consecutive_blocks() { "apple-sha1" }
+        else if Verifier.selected_v3() { "x86-64-v3" } else { "portable" }
     if json {
-        let result = Diagnosis { git, platform, directory: dir, clone: capable, managed_add: active, worktreeinclude: include }
+        let result = Diagnosis { git, platform, sha1_verifier, directory: dir, clone: capable, managed_add: active, worktreeinclude: include }
         std.sys.Stdio.write_out("${std.json.encode(result)}\n")?
     } else {
         let verdict = if capable { "available (write isolation checked)" } else { "unavailable; Git checkout and independent copies" }
-        std.sys.Stdio.write_out("$git · $platform\nDirectory: $dir\nCopy-on-write: $verdict\nManaged add: $active\n.worktreeinclude: $include\n")?
+        std.sys.Stdio.write_out("$git · $platform\nDirectory: $dir\nCopy-on-write: $verdict\nChecked SHA-1: $sha1_verifier\nManaged add: $active\n.worktreeinclude: $include\n")?
     }
     0
 }

@@ -48,6 +48,30 @@ Three constraints informed the implementation:
   records the actual filesystem, not just the OS label. No test changes
   security settings or formats the runner's disk.
 
+## Next.js on APFS
+
+To reproduce [the upstream small-file workload](https://github.com/dwisiswant0/git-coworktree/issues/2)
+on Apple Silicon, start with a new input directory on APFS:
+
+```sh
+make
+export PATH="$PWD:$PATH"
+export KETSUEN_NEXT="$(mktemp -d)"
+git -C "$KETSUEN_NEXT" init -q
+git -C "$KETSUEN_NEXT" fetch --depth=201 https://github.com/vercel/next.js.git 91488f9db32a19b02e6756a4bcdb34fa487ef52f
+git -C "$KETSUEN_NEXT" update-ref --no-deref HEAD FETCH_HEAD
+cd tools
+KETSUEN_PROFILE=1 blood --frozen run -- --next
+```
+
+The [Blood driver](../tools/next.blood) makes a private local clone,
+checks the exact history, and alternates Git and Ketsuen for ten rounds
+after a warm-up at each revision. Rows contain target, round (0 is warm-up),
+position, program, add microseconds and microseconds through tracked
+status. The runner rejects a fallback, dirty tracked status, wrong HEAD
+or wrong tree. Cleanup is outside the timer. The upstream discussion uses
+0.80× native time as a target, not a platform-independent guarantee.
+
 ## Windows ARM64 checkout tuning
 
 The [worker sweep at 2928e0f](https://github.com/chosohq/ketsuen/actions/runs/53069937277/job/164335572235)

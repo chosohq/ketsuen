@@ -1,0 +1,86 @@
+namespace ketsuen
+
+test "aligned prefix and exact tail cover a non-aligned Windows file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.os.Libc } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let a = tmp.join("source")?
+        let b = tmp.join("copy")?
+        let data = std.text.repeat("z", 65536)
+        data.push(std.text.repeat("t", 65535))
+        std.sys.write_text(a, data)?
+        let src = std.sys.Fs.open(a, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move src)
+        let dst = std.sys.Fs.open(b, .ReadWriteCreateNew)?
+        defer std.sys.Fs.close_quiet(move dst)
+        let size = data.len()
+        let start = extent_prefix(size, 65536)
+        assert start == 65536
+        assert extent_prefix(size, 4096) == 126976
+        assert extent_prefix(size, 0) == 0
+        std.sys.Fs.write_all(dst, data[..start])?
+        assert copy_tail(src, dst, start, size)
+        assert std.sys.Fs.read_text(b)? == data
+        assert !copy_tail(src, dst, start, size + 1)
+    }
+}
+
+test "APFS staging cleanup handles a late immutable file in a read-only directory without following links" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { Native, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let dir = scratch(root)?
+        let nested = at(dir, "nested")
+        let file = at(nested, "file")
+        let outside = at(root, "outside")
+        std.sys.Fs.create_dir(nested)?
+        std.sys.write_text(file, "staged")?
+        std.sys.write_text(outside, "unchanged")?
+        std.sys.Fs.symlink(outside, at(nested, "link"))?
+        let original = std.sys.Fs.lstat(outside)?
+        let fd = std.sys.Fs.open(file, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let parent = std.sys.Fs.open(nested, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move parent)
+        assert Native.set_flags(fd.borrow().raw_fd(), 2) == 0
+        defer { let _ = Native.set_flags(fd.borrow().raw_fd(), 0) }
+        std.sys.set_file_mode(parent, 365)?
+        defer { std.sys.set_file_mode(parent, 448) ?? () }
+        let seed = Seed { name: "nested/file", oid: "", mode: 420, executable: false, sample: 0, lf: false, batched: true }
+        assert (inspect_clone(fd, seed) ?? .None).is_none()
+        let group = Group { first: 0, end: 1, prefix: 7 }
+        assert !exact_directory(nested, [seed], group, 493, false)
+        discard_staged(dir)?
+        assert !std.sys.Fs.exists(dir)?
+        assert std.sys.Fs.lstat(outside)? == original
+        assert std.sys.Fs.read_text(outside)? == "unchanged"
+    }
+}
+
+test "APFS rejects a clone with newly added directory or file attributes" {
+    if !(std.os.target() is .MacOs) { return }
+    provide { Native, std.os.Libc, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = std.sys.Fs.resolve(tmp.path())?
+        let dir = at(root, "staged")
+        let file = at(dir, "file")
+        std.sys.Fs.create_dir(dir)?
+        std.sys.write_text(file, "content")?
+        let mode = std.sys.Fs.lstat(dir)?.mode.to_u32() & 511
+        let seed = Seed { name: "staged/file", oid: "", mode: 420, executable: false, sample: 0, lf: false, batched: true }
+        let group = Group { first: 0, end: 1, prefix: 7 }
+        assert exact_directory(dir, [seed], group, mode, false)
+        let cmd = std.sys.command("/usr/bin/xattr")
+        cmd.args = ["-w", "com.example.extra", "x", dir.clone(), file.clone()]
+        let result = std.sys.Process.run_status(cmd)?
+        assert result.status == (.Code { code: 0 })
+        assert !exact_directory(dir, [seed], group, mode, false)
+        let fd = std.sys.Fs.open(file, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert (inspect_clone(fd, seed) ?? .None).is_none()
+        assert !clone_file(file, at(root, "copy"), 420, true)?
+    }
+}

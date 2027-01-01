@@ -1,6 +1,11 @@
 name: Check
 
 on:
+  workflow_call:
+    inputs:
+      production:
+        type: boolean
+        default: false
   pull_request:
   push:
     branches: [main]
@@ -51,9 +56,20 @@ jobs:
           echo "$RUNNER_TEMP/sdk" >> "$GITHUB_PATH"
       - name: Check, prove, build and exercise the CLI
         run: bash scripts/check
+      - name: Check private umask and Git permissions
+        run: |
+          umask 077
+          blood --frozen test --engine native --show-output
+          cd tools
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            KETSUEN_PROFILE=1 KETSUEN_TEST_APPLE=1 blood --frozen run -- --require-clone
+          else
+            blood --frozen run
+          fi
       - name: Check for ARM SHA instructions in the Apple release
         if: runner.os == 'macOS'
         run: |
+          ./git-ketsuen doctor --json | grep -q '"sha1_verifier":"apple-sha1"'
           otool -tv git-ketsuen > "$RUNNER_TEMP/instructions"
           for op in sha1c sha1m sha1p sha1su0 sha1su1; do
             grep -Ec "[[:space:]]$op[.[:space:]]" "$RUNNER_TEMP/instructions"
@@ -75,6 +91,7 @@ jobs:
             sudo chown "$(id -u)" "$KETSUEN_TEST_DIR"
             findmnt "$KETSUEN_TEST_DIR"
             blood --frozen run -- --require-clone
+            (umask 077; blood --frozen run -- --require-clone)
             if [[ $(uname -m) == x86_64 ]]; then
               GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2 KETSUEN_PROFILE=1 KETSUEN_TEST_V3=false \
                 blood --frozen run -- --require-clone
@@ -84,6 +101,7 @@ jobs:
           done
       - name: Bundle binary, documentation and license
         run: |
+          test "$(./git-ketsuen --version)" = "ketsuen $(awk -F'"' '/^    version:/ { print $2 }' package.blood)"
           mkdir dist
           tar -czf "dist/ketsuen-${{ matrix.platform }}.tar.gz" git-ketsuen README.md LICENSE NOTICE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -117,6 +135,18 @@ jobs:
       - name: Check, prove, build and exercise the CLI
         shell: bash
         run: bash scripts/check
+      - name: Check ReFS block cloning on isolated virtual disks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (Select-String -Path package.blood -Pattern '^\s+version: "(.+)"').Matches.Groups[1].Value
+          if ((.\git-ketsuen.exe --version) -ne "ketsuen $version") { throw 'Version mismatch' }
+          Push-Location tools
+          try {
+            blood --frozen build --release -o "$env:RUNNER_TEMP\refs-runner.exe"
+            & ..\scripts\check-refs.ps1
+          } finally { Pop-Location }
       - name: Cross-compile the Windows ARM64 CLI and integration runner
         shell: bash
         run: |
@@ -167,6 +197,9 @@ jobs:
             }
           }
           .\integration.exe
+          if ($LASTEXITCODE -ne 0) { throw 'ARM64 fixture failure' }
+          $version = (Select-String -Path ..\package.blood -Pattern '^\s+version: "(.+)"').Matches.Groups[1].Value
+          if ((..\git-ketsuen.exe --version) -ne "ketsuen $version") { throw 'Version mismatch' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ketsuen-windows-arm64
@@ -176,3 +209,29 @@ jobs:
             LICENSE
             NOTICE
           if-no-files-found: error
+
+  bundle:
+    name: Validate distribution
+    needs: [native, windows-x86_64, windows-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ketsuen-*
+          path: inputs
+      - name: Verify five tested binaries, package and checksum
+        id: bundle
+        run: bash scripts/package
+      - name: Upload production distribution
+        if: inputs.production
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ketsuen-production-${{ steps.bundle.outputs.version }}-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

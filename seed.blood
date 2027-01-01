@@ -237,7 +237,7 @@ priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<
                 }
             } else {
                 let path = at(temp, file.name)
-                if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+                if std.sys.Fs.exists(path)? { discard_staged(path)? }
             }
         } else if staged[file.sample] is .Some(sample) {
             let source = at(temp, files[file.sample].name)
@@ -253,7 +253,7 @@ priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<
                     fail std.sys.io(.Invalid, "verified sample changed: $source")
                 }
                 staged[i] = .Some(raw)
-            } else if std.sys.Fs.exists(copy)? { std.sys.Fs.remove(copy)? }
+            } else if std.sys.Fs.exists(copy)? { discard_staged(copy)? }
         }
     }
     if std.os.target() is .Windows {

@@ -4,7 +4,7 @@ Package {
     entry: "ketsuen.main"
     caps: [.Env, .Fs, .Process, .Stdio, .Random, .Scheduler]
     ffi: Ffi {
-        symbols: ["ioctl", "DeviceIoControl", "flistxattr", "renameat2", "renamex_np",
+        symbols: ["ioctl", "DeviceIoControl", "MoveFileW", "flistxattr", "fchflags", "renameat2", "renamex_np",
             "__x86_get_cpuid_feature_leaf", "ketsuen_check_v3", "kfast_last_trap_code"]
         linux: Link { lib_dirs: ["vendor/lib"], libs: ["checkv3"] }
     }

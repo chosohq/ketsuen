@@ -3,12 +3,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) exec bash scripts/build-apple "$@" ;;
+  Darwin-*) echo 'Use a native Apple Silicon terminal and the ARM64 Blood SDK.' >&2; exit 1 ;;
   Linux-x86_64)
     libc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
     if [[ ! $libc =~ ^glibc\ ([0-9]+)\.([0-9]+) ]] || (( BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 33) )); then
       exec env BLOOD_CPU=generic blood --frozen build --release -o git-ketsuen
     fi ;;
-  MINGW*|MSYS*|CYGWIN*) exec blood --frozen build --release -o git-ketsuen.exe ;;
+  MINGW*|MSYS*|CYGWIN*) exec env BLOOD_CPU=generic blood --frozen build --release -o git-ketsuen.exe ;;
   *) exec blood --frozen build --release -o git-ketsuen ;;
 esac
 out=$PWD/git-ketsuen

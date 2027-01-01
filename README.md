@@ -54,8 +54,11 @@ This reduces **wait time**, not total work. For a one-off checkout, use
 
 ## Install
 
-Download your platform's artifact from a successful
-[Check run](https://github.com/chosohq/ketsuen/actions/workflows/check.yml).
+Download your platform's archive from a successful
+[Production build](https://github.com/chosohq/ketsuen/actions/workflows/production.yml).
+Verify it against `SHA256SUMS` and the workflow summary before extraction.
+See the [build and verification guide](docs/production.md) for checks,
+supported environments and limitations. PR builds are for testing.
 Extract the archive (including the `.tar.gz` on Unix) and put `git-ketsuen`
 or `git-ketsuen.exe` on `PATH`. Check `git ketsuen --version` from a terminal.
 Git discovers the executable by its `git-` prefix. No Blood runtime is needed.
@@ -76,11 +79,16 @@ Git is a runtime dependency.
 ```sh
 git clone https://github.com/chosohq/ketsuen
 cd ketsuen
-blood pkg fetch
-bash scripts/build
+make
 mkdir -p "$HOME/.local/bin"
 install -m 755 git-ketsuen "$HOME/.local/bin/git-ketsuen"
 ```
+
+`make` runs `blood pkg fetch` and `bash scripts/build`. Acceleration is
+automatic in the default build and production archives. Run `git ketsuen
+doctor --json` to see `sha1_verifier`: `apple-sha1`, `x86-64-v3`, or
+`portable`. This reports the selected backend, not whether a particular
+checkout qualifies for cloning. All three check for collisions.
 
 The script builds both verifier targets on x64 Linux with glibc 2.33+
 and links them into one binary. It requests a generic build on other x64
@@ -90,7 +98,7 @@ Blood's default direct x64 build targets v3, **not** automatic dispatch.
 With `KETSUEN_PROFILE=1`, an eligible Linux SHA-1 checkout reports whether
 the runtime selected v3. Neither the binary nor the CPU probe needs Bash.
 
-On Apple Silicon, `bash scripts/build` uses Blood's ARM SHA-1 instructions
+On Apple Silicon, the default build requires Blood's ARM SHA-1 instructions
 with collision detection. Blood 0.0.28 keeps its block operation private,
 so the script builds a temporary standard library from the checksum-pinned
 Blood sources with a [small public wrapper](apple/sha1_blocks.blood).
@@ -110,6 +118,7 @@ and Git for Windows. From PowerShell in the cloned repository:
 
 ```powershell
 blood pkg fetch
+$env:BLOOD_CPU = "generic"
 blood --frozen build --release -o git-ketsuen.exe
 $env:Path = "$PWD;$env:Path"
 git ketsuen doctor --json
@@ -135,6 +144,10 @@ this tuning. Cloning is volume- and file-dependent: try
 volume. This writes and removes a small temporary probe, then reports
 whether editing the clone left its source unchanged. Cross-volume worktrees
 do not share blocks.
+
+On ReFS, Ketsuen tries a whole-cluster prefix and copies a short remainder.
+Files smaller than one cluster, files of 4 GiB or more and unsupported
+files use Git or the regular include copy path.
 
 For ARM64 use the `ketsuen-linux-arm64` or `ketsuen-windows-arm64` artifact,
 not the intermediate test bundle. Linux ARM64 has its own Blood compiler.
