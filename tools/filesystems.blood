@@ -1,5 +1,29 @@
 namespace ketsuen.tools
 
+priv fn revision_group(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dest = "${repo.base}/older"
+    std.sys.Fs.create_dir("$src/pair")?
+    std.sys.write_text("$src/pair/first", "target")?
+    std.sys.write_text("$src/pair/second", "stable")?
+    commit(repo, "two target files")?
+    std.sys.write_text("$src/pair/first", "donor!")?
+    commit(repo, "one changed sibling")?
+    std.sys.write_text("$src/pair/first", "local!")?
+    let original = std.sys.Fs.read("$src/.git/index")?
+    let out = cli(repo, ["add", "--detach", "../older", "HEAD~1"])?
+    require(out.stderr.contains("\"tracked\":1,") && out.stderr.contains("\"batched\":1,")
+        && out.stderr.contains("\"stat_cache\":true"), "changed sibling was not discarded: ${out.stderr}")?
+    require(std.sys.Fs.read_text("$dest/pair/first")? == "target" && std.sys.Fs.read_text("$dest/pair/second")? == "stable",
+        "wrong cross-revision bytes")?
+    require(std.sys.Fs.read_text("$src/pair/first")? == "local!" && std.sys.Fs.read("$src/.git/index")? == original,
+        "cross-revision checkout changed donor")?
+    require(git(repo, dest, ["status", "--porcelain"])?.is_empty()
+        && git(repo, dest, ["write-tree"])? == git(repo, src, ["rev-parse", "HEAD~1^{tree}"])?, "wrong older tree")?
+    let _ = cli(repo, ["remove", "../older"])?
+}
+
 priv fn refs_checkout(repo: Fixture)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let src = repo.source

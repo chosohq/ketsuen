@@ -419,6 +419,13 @@ priv fn check() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
             initialize(batch, format)?
             siblings(batch)?
             apple_metadata(batch)?
+            if format == "sha1" && std.sys.Env.var("KETSUEN_TEST_APPLE") == .Some("1") {
+                let pair = std.r#test.TempDir.new_in(root, "pair")?
+                defer std.r#test.TempDir.close_quiet(move pair)
+                let other = Fixture { cli: std.sys.Fs.resolve(binary)?, base: pair.path(), source: pair.join("source")? }
+                initialize(other, format)?
+                revision_group(other)?
+            }
         }
         std.sys.Stdio.write_out("$format: checkout, includes, isolation, hooks and passthrough passed\n")?
     }

@@ -20,7 +20,7 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | ID | Production decision | Input space | States | Edges |
 | --- | --- | --- | ---: | ---: |
 | K01 | [Managed checkout](../add.blood) | All combinations of clone availability, include file, supported Git and redirected environment | 17 | 16 |
-| K02 | [Seed eligibility](../seed.blood) | All combinations of ordinary file, matching index entry and safe path | 9 | 8 |
+| K02 | [Staging plan](../seed.blood) | All combinations of ordinary file, eligible index pair and safe path | 9 | 8 |
 | K03 | [Blob verification](../seed.blood) | Equal and different strings at 0, 39, 40, 64 and 65 bytes; only complete matching Git IDs qualify | 11 | 10 |
 | K04 | [Include publication](../include.blood) | All combinations of ignored, selected, tracked, occupied and preview | 33 | 32 |
 | K05 | [Relative names](../paths.blood) | 16 representative names including traversal, Git metadata, Windows separators and UTF-8 | 17 | 16 |
@@ -43,8 +43,9 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K22 | [APFS worker cap](../pipeline.blood) | More than 18 tasks with one or three CPUs, 151 or 152 files, 227 or 228 descriptors, stock or consecutive backend | 17 | 16 |
 | K23 | [Staging repair](../clone.blood) | File, directory, symlink or other crossed with 0, 1 or 2 links | 13 | 12 |
 | K24 | [ReFS extent prefix](../clone.blood) | 4 and 64 KiB alignment at nine sizes including empty, partial, exact and 4 GiB boundaries | 19 | 18 |
+| K25 | [APFS discard-only sibling](../seed.blood) | Same or different mode, stage, path and object ID for two regular SHA-1 entries | 17 | 16 |
 
-The 24 graphs cover **377 states and 353 edges**. They prove the stated
+The 25 graphs cover **394 states and 369 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -85,6 +86,13 @@ concurrency ceiling for consecutive streams. Tests check the exact caps.
 K23 limits private staging repair to directories and single-link regular
 files; it does not model path races. K24 checks the largest whole-cluster
 prefix below 4 GiB for eligible sizes; native tests cover the tail bytes.
+K25 is for the Apple consecutive backend only. A differing object ID can
+preserve the shape of an otherwise eligible directory but never becomes
+a verified sample, an index hint or a published file. The worker removes
+that entry from private staging before returning. Git writes the target
+content. The two-file fixture changes a sibling in the source commit and
+again in the working tree, checks that only the unchanged file qualifies,
+and compares the destination tree, source bytes and source index.
 On glibc x64, `bash scripts/check` includes the [linked tests](../linux/host/dispatch_tests.blood)
 with normal selection and with AVX2 disabled. The v3 library is built
 even on older CPUs but must not execute there. The compiler's target

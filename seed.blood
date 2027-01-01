@@ -12,6 +12,7 @@ priv struct Seed {
     priv sample: u64
     priv lf: bool
     priv batched: bool = false
+    priv discard: bool = false
 }
 
 priv fn compatible(dir: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
@@ -35,6 +36,11 @@ priv fn regular(header: str) -> bool {
 
 priv fn can_seed(ordinary: bool, same_entry: bool, safe: bool) -> bool {
     ordinary && same_entry && safe
+}
+
+priv fn group_only(source: str, target: str, split: u64) -> bool {
+    if split != 51 || source.len() != target.len() || target.len() <= split + 1 { return false }
+    regular(target[..split]) && source[..9] == target[..9] && source[split - 2..] == target[split - 2..] && source != target
 }
 
 priv fn verified(actual: str, expected: str) -> bool {
@@ -79,7 +85,7 @@ priv fn confirm_target(dest: str, index: str, input: Inventory) -> Option<std.sy
     .Some(original)
 }
 
-priv fn plan_files(root: str, input: Inventory, temp: str, provisional: bool) -> Vec<Seed> from { input }
+priv fn plan_files(root: str, input: Inventory, temp: str, provisional: bool, across: bool) -> Vec<Seed> from { input }
     needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
     let entries = input.source.split_views("\0")
     let normalized = input.text.split_views("\0")
@@ -101,7 +107,8 @@ priv fn plan_files(root: str, input: Inventory, temp: str, provisional: bool) ->
             cursor += 1
         }
         let same = provisional || (cursor < entries.len() && entries[cursor] == row)
-        if !can_seed(regular(header), same, safe_name(name))
+        let discard = !same && across && cursor < entries.len() && group_only(entries[cursor], row, split)
+        if !can_seed(regular(header), same || discard, safe_name(name))
             || name.contains("\n") || name.contains("\r") || (split != 51 && split != 75) { continue }
         let parent: view str = name[0..(std.text.rfind(name, "/") ?? 0)]
         if !(std.os.target() is .MacOs) && parent != previous {
@@ -113,9 +120,9 @@ priv fn plan_files(root: str, input: Inventory, temp: str, provisional: bool) ->
         let oid: view str = row[9..split - 2]
         while line < normalized.len() && normalized[line] < name { line += 1 }
         let lf = line < normalized.len() && normalized[line] == name
-        let sample = if lf { files.len() } else { shared.get_view_str(header) ?? files.len() }
-        if !lf && sample == files.len() { shared.insert(header.clone(), sample) }
-        files.push(Seed { name, oid, mode, executable, sample, lf })
+        let sample = if lf || discard { files.len() } else { shared.get_view_str(header) ?? files.len() }
+        if !lf && !discard && sample == files.len() { shared.insert(header.clone(), sample) }
+        files.push(Seed { name, oid, mode, executable, sample, lf, discard })
     }
     files
 }
@@ -185,7 +192,9 @@ priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<
     let index = at(target.admin, "index")
     let temp = scratch(dest)?
     defer clear_scratch(temp)
-    let files = plan_files(root, input, temp, parallel)?
+    let across = std.os.target() is .MacOs && sha1dc.consecutive_blocks() && current.head != target.head
+        && target.head.len() == 40
+    let files = plan_files(root, input, temp, parallel, across)?
     if files.is_empty() { return .None }
     profile_step(mut last, "inventory")
     if last != 0 && std.os.target() is .Linux && files.len() >= 8 && target.head.len() == 40 {
@@ -195,7 +204,7 @@ priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<
         let (before, rows) = all { confirm_target(dest, index, input)?, stage_files(root, temp, files) }
         let .Some(stat) = before else { return .None }
         (stat, move rows)
-    } else if std.os.target() is .MacOs && (parallel || (files.len() >= 8 && target.head.len() == 40)) {
+    } else if std.os.target() is .MacOs && (parallel || across || (files.len() >= 8 && target.head.len() == 40)) {
         if last != 0 {
             std.sys.Stdio.eprintln("ketsuen: consecutive SHA-1=${sha1dc.consecutive_blocks()}")
         }
@@ -205,7 +214,7 @@ priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<
                 stage_pipeline(root, temp, files)?,
             }
         } else {
-            (Option.Some(std.sys.Fs.lstat(index)?), stage_pipeline(root, temp, files)?)
+            (Option.Some(std.sys.Fs.lstat(index)?), stage_pipeline(root, temp, files, across)?)
         }
         let .Some(stat) = before else { return .None }
         for batch in groups {
@@ -229,6 +238,7 @@ priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<
     if !staged.any({ entry => entry.is_some() }) { return .None }
     for i in 0..files.len() {
         let file = files[i]
+        if file.discard { continue }
         if file.sample == i {
             if staged[i] is .Some(raw) {
                 if (std.os.target() is .Windows || !file.name.contains("/"))

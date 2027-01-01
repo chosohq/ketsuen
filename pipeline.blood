@@ -11,6 +11,7 @@ priv linear struct Pipeline {
     priv pending: std.sync.Atomic<u64>
     priv mode: u32
     priv limit: u64
+    priv across: bool
 }
 
 priv fn queue_files(pipe: Pipeline, start: u64, end: u64, batched: bool) {
@@ -44,7 +45,7 @@ priv fn ready_run(pipe: Pipeline, root: str, temp: str, files: Vec<Seed>, mut ba
         match pipe.jobs.recv() ?? return .None {
             .Files { first, end, batched } => return .Some((first, end, batched)),
             .Directory { group } => {
-                if try_group(root, temp, files, group, pipe.mode, pipe.limit)? {
+                if try_group(root, temp, files, group, pipe.mode, pipe.limit, pipe.across)? {
                     batches.push(group)
                     let count = group.end - group.first
                     let ticket = 0u64
@@ -73,6 +74,10 @@ priv fn stage_consecutive(pipe: Pipeline, root: str, temp: str, files: Vec<Seed>
     while ready_run(pipe, root, temp, files, mut batches)? is .Some((start, end, batched)) {
         for i in start..end {
             let file = files[i]
+            if file.discard {
+                if batched { discard_staged(at(temp, file.name))? }
+                continue
+            }
             if !batched && file.sample != i { continue }
             file.batched = batched
             if (stage_one(root, temp, file, mut buffer) ?? .None) is .Some(raw) { rows.push((i, raw)) }
@@ -86,13 +91,13 @@ priv fn pipeline_width(cores: u64, count: u64, limit: u64, consecutive: bool) ->
     if consecutive { std.num.min(width, std.num.max(1u64, std.num.min(cores, 8u64) * 6)) } else { width }
 }
 
-priv fn stage_pipeline(root: str, temp: str, files: Vec<Seed>) -> (Vec<Group>, Vec<Option<std.sys.CStat>>)
+priv fn stage_pipeline(root: str, temp: str, files: Vec<Seed>, across: bool = false) -> (Vec<Group>, Vec<Option<std.sys.CStat>>)
     needs { Verifier, Native, std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let mode = checkout_mode(at(temp, "directory"), 511)?
     let width = pipeline_width(std.tasks.Tasks.width(), files.len(), std.os.nofile_soft_limit(), sha1dc.consecutive_blocks())
     let pipe = Pipeline {
         jobs: std.sync.Channel.new<Job>(0), pending: std.sync.Atomic.new(1u64), mode,
-        limit: std.num.max(128u64, files.len() / 4),
+        limit: if across { 512u64 } else { std.num.max(128u64, files.len() / 4) }, across,
     }
     defer stop_pipeline(move pipe)
     queue_children(pipe, files, .{ first: 0, end: files.len(), prefix: 0 })

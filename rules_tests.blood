@@ -26,12 +26,13 @@ priv enum Rule {
     AppleWidth,
     StagedRepair,
     WindowsExtent,
+    GroupOnly,
 }
 
-priv const RULES: [Rule; 24] = [
+priv const RULES: [Rule; 25] = [
     .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
     .Workers, .Run, .ArmWorkers, .CheckedBlob, .VectorBlocks, .TargetPlan, .IndexMatch,
-    .CpuTarget, .NativeReturn, .StreamWidth, .AppleWidth, .StagedRepair, .WindowsExtent,
+    .CpuTarget, .NativeReturn, .StreamWidth, .AppleWidth, .StagedRepair, .WindowsExtent, .GroupOnly,
 ]
 
 priv fn Rule.id(rule: Rule) -> str {
@@ -60,6 +61,7 @@ priv fn Rule.id(rule: Rule) -> str {
         .AppleWidth => "K22",
         .StagedRepair => "K23",
         .WindowsExtent => "K24",
+        .GroupOnly => "K25",
     }
 }
 
@@ -89,6 +91,7 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .AppleWidth => 16,
         .StagedRepair => 12,
         .WindowsExtent => 18,
+        .GroupOnly => 16,
     }
 }
 
@@ -118,6 +121,7 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .AppleWidth => n == 15,
         .StagedRepair => n == 1 || (n >= 3 && n < 6),
         .WindowsExtent => (n >= 2 && n < 8) || (n >= 13 && n < 17),
+        .GroupOnly => n == 0,
     }
 }
 
@@ -231,6 +235,14 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
             let prefix = extent_prefix(size, cluster)
             prefix > 0 && prefix < 4294967296 && prefix <= size && size - prefix < cluster && prefix % cluster == 0
         },
+        .GroupOnly => {
+            let mode = if n & 1 == 0 { "100644" } else { "100755" }
+            let stage = if n & 2 == 0 { "0" } else { "1" }
+            let name = if n & 4 == 0 { "a" } else { "b" }
+            let oid = std.text.repeat(if n & 8 == 0 { "1" } else { "0" }, 40)
+            let target = std.text.repeat("0", 40)
+            group_only("H $mode $oid $stage\t$name", "H 100644 $target 0\ta", 51)
+        },
     }
 }
 
@@ -340,7 +352,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 24
+        assert proved == 25
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }
@@ -362,6 +374,16 @@ test "Apple hardware workers stay bounded on small machines and short runs" {
     assert pipeline_width(12, 1024, 1024, true) == 32
     assert pipeline_width(12, 1024, 256, true) == 21
     assert pipeline_width(3, 39, 256, true) == 4
+}
+
+test "cross-revision APFS batching excludes singletons and splits large branches" {
+    assert !batch_candidate(1, 512, true, true)
+    assert batch_candidate(2, 512, false, true)
+    assert batch_candidate(512, 512, false, true)
+    assert !batch_candidate(513, 512, false, true)
+    assert batch_candidate(513, 512, true, true)
+    assert !group_only("", "", 51)
+    assert !group_only("x", "y", 75)
 }
 
 test "Windows checkout workers respect explicit settings and cap automatic parallelism" {

@@ -30,8 +30,8 @@ priv fn groups(files: Vec<Seed>, parent: Group) -> Vec<Group> {
     result
 }
 
-priv fn batch_candidate(count: u64, limit: u64, leaf: bool) -> bool {
-    count >= 4 && (count <= limit || leaf)
+priv fn batch_candidate(count: u64, limit: u64, leaf: bool, across: bool = false) -> bool {
+    count >= (if across { 2u64 } else { 4u64 }) && (count <= limit || leaf)
 }
 
 priv fn exact_group(handle: std.os.DirFd, files: Vec<Seed>, group: Group, mode: u32, source: bool, depth: u64) -> bool
@@ -86,14 +86,14 @@ priv fn exact_directory(dir: str, files: Vec<Seed>, group: Group, mode: u32, sou
     exact_group(handle, files, group, mode, source, 0)
 }
 
-priv fn try_group(root: str, temp: str, files: Vec<Seed>, group: Group, mode: u32, limit: u64) -> bool
+priv fn try_group(root: str, temp: str, files: Vec<Seed>, group: Group, mode: u32, limit: u64, across: bool = false) -> bool
     needs { Native, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     let prefix = directory_name(files, group, 0)
     let source = at(root, prefix)
     let stage = at(temp, prefix)
     if !real_dir(source)? { fail std.sys.io(.Invalid, "unsafe source directory: $prefix") }
     let count = group.end - group.first
-    if batch_candidate(count, limit, count > limit && groups(files, group).is_empty()) {
+    if batch_candidate(count, limit, count > limit && groups(files, group).is_empty(), across) {
         let fd = std.os.open(source, NOFOLLOW_ANY | std.os.o_directory(), 0) catch {
             std.os.Errno { code } => fail std.sys.io_of(code, source),
         }

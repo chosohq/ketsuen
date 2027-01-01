@@ -222,7 +222,10 @@ checkout. Standalone `include` returns a failure status on errors.
    the target. If the entries or LF paths differ, it discards that stage.
 3. Clone candidates into a private tree. On APFS, try a directory at a
    time when its entire inventory matches. Check the clone again for
-   extra entries, special files and links. Bounded Blood workers hash the
+   extra entries, special files and links. Across revisions, the Apple
+   SHA-1 pipeline can keep a directory batch when only a sibling's blob
+   ID changed. The worker discards that private file before publication
+   and Git writes the target version. Bounded Blood workers hash the
    **cloned bytes** as Git blobs and check metadata before and after reading.
    Ketsuen uses a Blood SHA-1 collision detector and Blood's standard SHA-256.
    Linux can check eight SHA-1 streams together. The Apple Silicon release

@@ -27,6 +27,11 @@ Three constraints informed the implementation:
   waiting for all other directories. This combines
   [Git's directory locality](https://git-scm.com/docs/parallel-checkout)
   with [Sap's observations about adjacent claims](https://github.com/rtzll/sap/blob/3e2caaa6bcfe19b073f14c4839f543693f7c35f7/docs/benchmark.md).
+  For a different SHA-1 revision, the Apple release splits branching
+  groups over 512 files and considers pairs instead of requiring four.
+  This limits repeated directory scans when the two trees differ. A
+  changed same-mode sibling can join a batch only for immediate discard;
+  the clone never supplies that file to Git's index.
   The Apple Silicon release schedules up to six tasks per available CPU
   with one 256 KiB buffer each. It verifies consecutive blocks from the
   same file, so it need not keep eight descriptors and buffers active
