@@ -11,7 +11,23 @@ priv struct Extents {
     priv length: i64
 }
 
+@repr(C)
+@derive(Copy)
+priv struct StreamRequest {
+    priv count: u16 = 5
+    priv reserved: u16 = 0
+    priv common: u32 = 0x82080002
+    priv volume: u32 = 0
+    priv directory: u32 = 0
+    priv file: u32 = 0
+    priv extended: u32 = 0x1300
+}
+
 priv shareable extern service Native {
+    @target(os: "macos")
+    fn path_stream(path: std.ffi.CStr, request: StreamRequest, mut data: [u8], options: u64) -> i32 = "getattrlist"
+    @target(os: "macos")
+    fn path_attributes(path: std.ffi.CStr, mut names: [u8], options: i32) -> i64 = "listxattr"
     @target(os: "linux")
     fn reflink(dst: i32, request: u64, src: i32) -> i32 = "ioctl"
     @target(os: "linux")
@@ -29,13 +45,52 @@ priv shareable extern service Native {
         mut returned: u32, overlapped: u64) -> i32 = "DeviceIoControl"
 }
 
+@derive(Copy, std.Eq)
+priv struct StreamId {
+    priv generation: u32
+    priv data: u64
+}
+
+priv fn full_stream(data: [u8], device: u64, inode: u64) -> Option<StreamId> from {} {
+    let request = StreamRequest {}
+    if data.len != 60 || std.bytes.load_u32_le(data, 0) != data.len
+        || std.bytes.load_u32_le(data, 4) != request.common || std.bytes.load_u32_le(data, 20) != request.extended
+        || std.bytes.load_u64_le(data, 8) != 0 || std.bytes.load_u32_le(data, 16) != 0
+        || std.bytes.load_u32_le(data, 24) != device || inode == 0 || std.bytes.load_u64_le(data, 32) != inode
+        || std.bytes.load_u64_le(data, 48) & 64 == 0 || std.bytes.load_u32_le(data, 56) < 2 { return .None }
+    let generation = std.bytes.load_u32_le(data, 28)
+    let stream = std.bytes.load_u64_le(data, 40)
+    if generation == 0 || stream == 0 { return .None }
+    .Some(StreamId { generation, data: stream })
+}
+
+priv fn apple_stream(path: str, device: u64, inode: u64, check_attributes: bool = false)
+    -> Option<StreamId> from {} needs { Native } {
+    if !(std.os.target() is .MacOs) { return .None }
+    let response = [0u8; 60]
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) ?? return .None
+        if check_attributes {
+            let names = [0u8; 64]
+            let n = Native.path_attributes(name, mut names, 0x41)
+            if !plain_attributes(names, n) { return .None }
+        }
+        if Native.path_stream(name, StreamRequest {}, mut response, 0x820) != 0 { return .None }
+    }
+    full_stream(response, device, inode)
+}
+
+priv fn plain_attributes(names: [u8], n: i64) -> bool {
+    let system = "com.apple.provenance\0"
+    n == 0 || (n == system.len().to_i64() && std.bytes.eq(names[..system.len()], system))
+}
+
 priv fn plain_metadata(fd: i32, raw: std.sys.CStat) -> bool needs { Native } {
     if std.os.target() is .MacOs {
         if std.sys.stat_flags(raw) != 0 { return false }
         let names = [0u8; 64]
         let n = Native.attributes(fd, mut names, 0)
-        let system = "com.apple.provenance\0"
-        return n == 0 || (n == system.len().to_i64() && std.bytes.eq(names[..system.len()], system))
+        return plain_attributes(names, n)
     }
     true
 }

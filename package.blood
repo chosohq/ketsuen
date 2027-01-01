@@ -3,7 +3,8 @@ Package {
     version: "0.1.0"
     entry: "ketsuen.main"
     caps: [.Env, .Fs, .Process, .Stdio, .Random, .Scheduler]
-    ffi: Ffi { symbols: ["ioctl", "DeviceIoControl", "MoveFileW", "flistxattr", "fchflags", "renameat2", "renamex_np"] }
+    ffi: Ffi { symbols: ["ioctl", "DeviceIoControl", "MoveFileW", "flistxattr", "fchflags", "renameat2", "renamex_np",
+        "getattrlist", "listxattr"] }
     deps: [
         Dep { name: "cpudispatch", source: .Path { path: "pkg/cpudispatch" } }
         Dep { name: "sha1dc", source: .Path { path: "pkg/sha1dc" } }

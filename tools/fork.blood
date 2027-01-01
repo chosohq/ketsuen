@@ -38,6 +38,56 @@ priv fn racy_fork(repo: Fixture)
     std.sys.Fs.remove("$src/racy")?
 }
 
+priv fn stream_fork_fixture(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dest = "${repo.base}/copy"
+    let dir = "${repo.base}/ketsuen"
+    let path = "$src/files/7"
+    let body = std.text.repeat("plain\n", 4096)
+    std.sys.Fs.create_dir("$src/files")?
+    for i in 0..136 { std.sys.write_text("$src/files/$i", body)? }
+    commit(repo, "APFS fork candidates")?
+    let original = std.sys.Fs.read("$src/.git/index")?
+    let first = cli(repo, ["fork", "-d", "../copy"])?
+    require(first.stderr.contains("fork streams reused=0\n"), first.stderr)?
+    let listing = std.sys.Fs.list(dir)?
+    require(listing.len() == 1 && listing[0].name.starts_with("fork-"), "expected a single stream cache")?
+    let cache = "$dir/${listing[0].name}"
+    require(std.sys.Fs.lstat(cache)?.mode & 511 == 384, "non-private fork cache")?
+    let _ = git(repo, src, ["worktree", "remove", "--force", "../copy"])?
+    let second = cli(repo, ["fork", "-d", "../copy"])?
+    require(second.stderr.contains("fork streams reused=136\n") && std.sys.Fs.read("$src/.git/index")? == original,
+        second.stderr)?
+    let _ = git(repo, src, ["worktree", "remove", "--force", "../copy"])?
+    let stamp = std.sys.Fs.lstat(path)?.modified
+    overwrite(path, "dirty")?
+    std.sys.Fs.set_times_nofollow(path, .Omit, .At { value: stamp })?
+    let edited = cli(repo, ["fork", "-d", "../copy"])?
+    require(edited.stderr.contains("fork streams reused=0\n")
+        && std.sys.Fs.read_text("$dest/files/7")?.starts_with("dirty")
+        && fork_diff(repo, src, false)? == fork_diff(repo, dest, false)?, "stale stream accepted")?
+    let _ = git(repo, src, ["worktree", "remove", "--force", "../copy"])?
+    let _ = git(repo, src, ["add", "files/7"])?
+    let staged = cli(repo, ["fork", "-d", "../copy"])?
+    require(staged.stderr.contains("fork streams reused=0\n")
+        && fork_diff(repo, src, true)? == fork_diff(repo, dest, true)?, "stale object ID")?
+    let _ = git(repo, src, ["worktree", "remove", "--force", "../copy"])?
+    let _ = git(repo, src, ["reset", "-q", "--", "files/7"])?
+    overwrite(cache, "foreign")?
+    let corrupt = std.sys.Fs.read(cache)?
+    let broken = cli(repo, ["fork", "-d", "../copy"])?
+    require(!broken.stderr.contains("fork streams reused=") && std.sys.Fs.read(cache)? == corrupt
+        && fork_diff(repo, src, false)? == fork_diff(repo, dest, false)?, "invalid cache was trusted or replaced")?
+    let _ = git(repo, src, ["worktree", "remove", "--force", "../copy"])?
+    std.sys.Fs.remove(cache)?
+    std.sys.Fs.symlink("missing", cache)?
+    let blocked = cli(repo, ["fork", "-d", "../copy"])?
+    require(!blocked.stderr.contains("fork streams reused=") && std.sys.Fs.read_link(cache)? == "missing"
+        && !std.sys.Fs.exists("$dir/missing")?, "followed cache symlink")?
+    std.sys.Stdio.write_out("fork: APFS stream reuse, restored time, staged changes, corrupt file and symlink passed\n")?
+}
+
 priv fn fork_fixture(repo: Fixture, require_clone: bool)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let src = repo.source

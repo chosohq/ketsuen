@@ -31,13 +31,15 @@ priv enum Rule {
     ForkEntry,
     ForkLink,
     ForkCandidate,
+    ForkStream,
+    StreamRecord,
 }
 
-priv const RULES: [Rule; 29] = [
+priv const RULES: [Rule; 31] = [
     .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
     .Workers, .Run, .ArmWorkers, .CheckedBlob, .VectorBlocks, .TargetPlan, .IndexMatch,
     .CpuTarget, .NativeReturn, .StreamWidth, .AppleWidth, .StagedRepair, .WindowsExtent, .GroupOnly,
-    .ForkOptions, .ForkEntry, .ForkLink, .ForkCandidate,
+    .ForkOptions, .ForkEntry, .ForkLink, .ForkCandidate, .ForkStream, .StreamRecord,
 ]
 
 priv fn Rule.id(rule: Rule) -> str {
@@ -71,6 +73,8 @@ priv fn Rule.id(rule: Rule) -> str {
         .ForkEntry => "K27",
         .ForkLink => "K28",
         .ForkCandidate => "K29",
+        .ForkStream => "K30",
+        .StreamRecord => "K31",
     }
 }
 
@@ -105,6 +109,8 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .ForkEntry => 20,
         .ForkLink => 12,
         .ForkCandidate => 16,
+        .ForkStream => 64,
+        .StreamRecord => 15,
     }
 }
 
@@ -139,6 +145,8 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .ForkEntry => n % 10 < 3,
         .ForkLink => n < 4,
         .ForkCandidate => n == 15,
+        .ForkStream => n == 0,
+        .StreamRecord => n == 0,
     }
 }
 
@@ -288,7 +296,48 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
             link_target("cache/bin/tool", targets[n], "cache").is_some()
         },
         .ForkCandidate => fork_candidate(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0),
+        .ForkStream => {
+            let saved = StreamId { generation: if n & 1 == 0 { 3 } else { 0 }, data: if n & 2 == 0 { 9 } else { 0 } }
+            let donor = StreamId { generation: if n & 4 == 0 { saved.generation } else { 4 },
+                data: if n & 8 == 0 { saved.data } else { 10 } }
+            let copy = StreamId { generation: if n & 16 == 0 { 1 } else { 0 },
+                data: if n & 32 == 0 { donor.data } else { 11 } }
+            stream_matches(saved, donor, copy)
+        },
+        .StreamRecord => stream_record_case(n),
     }
+}
+
+priv fn stream_record_case(change: u64) -> bool {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes([0u8; 60])
+    data.put_u32_le(0, 60)
+    data.put_u32_le(4, 0x82080002)
+    data.put_u32_le(20, 0x1300)
+    data.put_u32_le(24, 2)
+    data.put_u32_le(28, 3)
+    data.put_u64_le(32, 0x100000001)
+    data.put_u64_le(40, 0x200000002)
+    data.put_u64_le(48, 65)
+    data.put_u32_le(56, 2)
+    match change {
+        1 => data.truncate(59),
+        2 => data.put_u32_le(0, 56),
+        3 => data.put_u32_le(4, 0x82000002),
+        4 => data.put_u32_le(8, 1),
+        5 => data.put_u32_le(12, 1),
+        6 => data.put_u32_le(16, 1),
+        7 => data.put_u32_le(20, 0x300),
+        8 => data.put_u32_le(24, 1),
+        9 => data.put_u32_le(28, 0),
+        10 => data.put_u64_le(32, 1),
+        11 => data.put_u64_le(40, 0),
+        12 => data.put_u64_le(48, 1),
+        13 => data.put_u32_le(56, 1),
+        14 => data.push_byte(0),
+        _ => {},
+    }
+    full_stream(data.view_of(), 2, 0x100000001) == .Some(StreamId { generation: 3, data: 0x200000002 })
 }
 
 priv fn index_case(change: u64, width: u64) -> bool {
@@ -397,9 +446,26 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 29
+        assert proved == 31
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
+}
+
+test "a truncated, corrupted or foreign stream cache is not evidence" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(FORK_MAGIC)
+    bytes.push_bytes([1u8; 44])
+    let sum = std.crypto.sha256(bytes.view_of())
+    bytes.push_bytes(sum)
+    assert valid_stream_file(bytes.view_of())
+    for n in 0..bytes.len() { assert !valid_stream_file(bytes.view_of()[..n]) }
+    bytes.put_u32_be(FORK_MAGIC.len() + 32, 0)
+    assert !valid_stream_file(bytes.view_of())
+    bytes.put_u32_be(0, 0)
+    bytes.truncate(FORK_MAGIC.len() + 44)
+    let other = std.crypto.sha256(bytes.view_of())
+    bytes.push_bytes(other)
+    assert !valid_stream_file(bytes.view_of())
 }
 
 test "stream workers respect CPU, descriptor, file and platform bounds" {

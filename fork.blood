@@ -57,13 +57,17 @@ priv fn parse_fork(move args: Vec<str>) -> Option<Fork> {
 }
 
 priv fn fork_destination(source: Checkout, plan: Fork) -> (str, str)
-    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     if !plan.branch.is_empty() {
-        if line(source.root, ["check-ref-format", "--branch", plan.branch.clone()])? != plan.branch {
+        let check = git_command(source.root, ["show-ref", "--verify", "--quiet", "refs/heads/${plan.branch}"])
+        let (name, existing) = all {
+            line(source.root, ["check-ref-format", "--branch", plan.branch.clone()])?,
+            std.sys.Process.run_status(check)?,
+        }
+        if name != plan.branch {
             fail std.sys.io(.Invalid, "fork needs a literal new branch name")
         }
-        let check = git_command(source.root, ["show-ref", "--verify", "--quiet", "refs/heads/${plan.branch}"])
-        if exit_code(std.sys.Process.run_status(check)?.status) != 1 {
+        if exit_code(existing.status) != 1 {
             fail std.sys.io(.Exists, "fork needs a new branch: ${plan.branch}")
         }
     }
@@ -151,18 +155,30 @@ priv fn fork_command(move args: Vec<str>) -> u8
     std.sys.Fs.create_dir_mode(tree, 448)?
     let same_volume = std.sys.Fs.lstat(source.root)?.dev == std.sys.Fs.lstat(stage)?.dev
     let clone = same_volume && (probe(stage) ?? false)
+    let cache_root = fork_cache_root()
     let (prepared, _, before, working) = all {
-        stage_fork(source, snapshot, plan, tree, index, same_volume, clone, last != 0)?,
+        stage_fork(source, snapshot, plan, tree, index, same_volume, clone, last != 0, cache_root)?,
         fork_blobs(source, snapshot)?,
         capture_git(fork_git(source.root, staged_args(source.head)))?,
         fork_status(source.root)?,
     }
-    profile_step(mut last, "fork files and blobs")
-    let expected = fork_index(source, snapshot, plan, tree, index, prepared, before, working)?
-    recheck_fork(source, snapshot, plan, prepared, working)?
-    profile_step(mut last, "fork index and recheck")
+    profile_step(mut last, "fork files and Git reads (parallel total)")
+    let expected = scope {
+        let check = fork { recheck_fork(source, snapshot, plan, prepared, working)? }
+        let result = {
+            errdefer std.tasks.Task.cancel(move check)
+            fork_index(source, snapshot, plan, tree, index, prepared, before, working)?
+        }
+        std.tasks.Task.join(move check)?
+        result
+    }
+    if fork_source_index(source)? != snapshot.index {
+        fail std.sys.io(.Invalid, "source index changed during fork")
+    }
+    profile_step(mut last, "fork private index and source recheck")
     register_fork(source, plan, dest, tree, index, snapshot, expected)?
     profile_step(mut last, "fork publish")
+    save_fork_streams(prepared.cache) ?? ()
     if plan.print_path { std.sys.Stdio.write_out("$dest\n")? }
     else { std.sys.Stdio.write_out("Forked $dest at ${source.head}\n")? }
     0
@@ -170,14 +186,16 @@ priv fn fork_command(move args: Vec<str>) -> u8
 
 priv fn recheck_fork(source: Checkout, snapshot: ForkSnapshot, plan: Fork, stage: ForkStage, working: str)
     needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
-    let (head, current, rechecked) = all {
+    let (head, current, rechecked, status) = all {
         inspect(source.root)?,
         fork_snapshot(source, plan)?,
         fork_files(source, snapshot, plan)?,
+        fork_status(source.root)?,
     }
     let (again, count) = move rechecked
-    if head.head != source.head || current != snapshot || count != stage.tracked || again != stage.files
-        || fork_status(source.root)? != working {
+    if head.head != source.head || head.admin != source.admin || head.common != source.common || head.hooks != source.hooks
+        || status != working
+        || current != snapshot || count != stage.tracked || again != stage.files {
         fail std.sys.io(.Invalid, "source changed during fork; pause edits, staging and builds and retry")
     }
 }

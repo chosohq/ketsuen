@@ -132,6 +132,31 @@ conversions never inherit a clean hint. Git refreshes the private index
 even when the calling application disables optional source index writes.
 On Windows, Git supplies all stat information.
 
+For repeated Apple Silicon SHA-1 forks, [the stream cache](../fork_cache.blood)
+is a local optimization, not a prepared worktree. It applies to directory
+batches with 128 to 1,000,000 eligible files across the snapshot. On the
+first run, check the **staged** bytes normally. Record a witness only when
+the checked file and source share the same full data stream. Save after
+successful registration and verification, never into the source index.
+
+On another run the ordered paths, staged IDs, LF policy, modes, device,
+inode, sizes and nanosecond timestamps must match the snapshot digest.
+Darwin `getattrlist` must report the same nonzero generation for the
+**same donor** and the same nonzero clone ID on both files. Both must
+report full sharing and at least two references. A generation of zero
+(including a mapped file), missing fields or any mismatch forces ordinary
+verification. `listxattr` and `getattrlist` forbid symlink traversal.
+The staged file must still have independent identity, allowed flags,
+permissions and attributes, and stable metadata. Neither a stat match
+nor a clone ID alone certifies clean bytes. No work is deferred to a daemon.
+
+Trust the local user's private cache as you would their Git index. Only
+owner-only directories and owner-only single-link files are eligible.
+The file is keyed by the hash of the worktree admin path and capped at
+12,000,079 bytes. Its checksum detects corruption, not malicious writes
+by the same user. A malformed or inaccessible cache is ignored, not
+repaired in place. Missing cache support never prevents a fork.
+
 Git may report a size change for CRLF working bytes that normalize to an
 unchanged LF blob. If tracked status differs, require the raw working
 diffs to agree, using a private copy of the original index for that
@@ -159,7 +184,7 @@ is a regression checklist, not a claim of identical implementation.
 | --- | --- |
 | [Windows ReFS](https://github.com/dwisiswant0/git-coworktree/issues/1) | [Duplicate whole clusters](https://learn.microsoft.com/windows-server/storage/refs/block-cloning), copy any tail exactly and publish without requiring hard links. Native Windows x64 fixtures use new disposable 4 KiB and 64 KiB ReFS disks. Windows ARM64 CI covers NTFS, not ReFS. |
 | [Next.js performance](https://github.com/dwisiswant0/git-coworktree/issues/2) | [Paired benchmark](benchmark.md#nextjs-on-apfs) at the reported HEAD and HEAD~200. Different targets and small files reduce the advantage. No guaranteed speedup. |
-| [Source file opens](https://github.com/dwisiswant0/git-coworktree/issues/3) | Batch scans use descriptor-relative `fstatat` for source files. Verify file flags and xattrs on the open clone, including individually cloned files. |
+| [Source file opens](https://github.com/dwisiswant0/git-coworktree/issues/3) | Batch scans use descriptor-relative `fstatat` for source files. Check clone flags and xattrs by descriptor or, for verified APFS stream reuse, with no-follow path queries and identity rechecks. |
 | [Private umask](https://github.com/dwisiswant0/git-coworktree/issues/5) | `077` tests on Linux and macOS; compare Mac permissions to a Git checkout in the same process environment. |
 | [Immutable file](https://github.com/dwisiswant0/git-coworktree/issues/6) | Reject flagged tracked clones. On failed private cleanup, clear only user immutable/append flags on eligible staged descriptors, never on the donor. The include fallback copies bytes rather than cloning the flags again. |
 | [Directory xattr](https://github.com/dwisiswant0/git-coworktree/issues/7) | Recheck every cloned directory before admission. Only the system provenance attribute is allowed. Discard mismatched groups and descend using fresh directories. |

@@ -71,6 +71,13 @@ On large compatible Linux and macOS worktrees, `fork` verifies private
 copies against their staged blobs so Git can skip rereading clean files
 on the first status. [Measure both creation and first status](docs/benchmark.md#fork-on-pulumi).
 
+On Apple Silicon, a first SHA-1 fork can also save verification results
+for repeated APFS directory clones. A repeat still checks the new copy
+and the original against the [same verified data stream](docs/production.md#checkout-design-and-failure-boundaries).
+The cache holds no file contents or names. Remove `fork-*` under
+`~/Library/Caches/ketsuen` (or `$XDG_CACHE_HOME/ketsuen` when configured)
+to clear it. `KETSUEN_VERIFY_GIT=1` disables this reuse for `fork`.
+
 `fork` needs Git 2.45+ with `--no-lazy-fetch`, a committed `HEAD` and
 an unlocked index. It stops on conflicts, intent-to-add, skip-worktree or
 assume-unchanged flags, sparse checkouts, submodules, checkout filters,

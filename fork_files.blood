@@ -84,12 +84,25 @@ priv fn collect_fork_entry(root: str, move name: str, boundary: str, optional: b
 }
 
 priv fn fork_files(source: Checkout, snapshot: ForkSnapshot, plan: Fork) -> (Vec<ForkFile>, u64)
-    needs { std.sys.Fs } fails { std.sys.IoError } {
-    let files: Vec<ForkFile> = []
-    for row in snapshot.entries.split_views("\0") {
-        if row.is_empty() { continue }
-        let name = fork_entry(row, source.head.len()) ?? fail std.sys.io(.Invalid, "unsupported index entry")
-        collect_fork_entry(source.root, name.to_owned(), "", true, mut files)?
+    needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let rows = snapshot.entries.split_views("\0")
+    let width = std.num.min(8u64, std.num.min(std.tasks.Tasks.width(), 1 + rows.len() / 512))
+    let parts: Vec<Result<Vec<ForkFile>, std.sys.IoError>> = std.tasks.for_n_bounded(width, 8) { k =>
+        let batch: Vec<ForkFile> = []
+        try {
+            for i in (k * rows.len() / width)..((k + 1) * rows.len() / width) {
+                let row = rows[i]
+                if row.is_empty() { continue }
+                let name: view str = row[source.head.len() + 12..]
+                collect_fork_entry(source.root, name.to_owned(), "", true, mut batch)?
+            }
+            .Ok(move batch)
+        } catch { e => .Err(e) }
+    }
+    let files = Vec.with_capacity<ForkFile>(rows.len())
+    for part in move parts {
+        let batch = part?
+        files.append_move(move batch)
     }
     let tracked = files.len()
     for name in snapshot.others.split_views("\0") {

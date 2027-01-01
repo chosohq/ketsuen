@@ -5,6 +5,7 @@ priv struct ForkStage {
     priv tracked: u64
     priv text: Option<str>
     priv pending: std.bytes.Bytes
+    priv cache: ForkCache
 }
 
 priv fn fork_candidate(regular_file: bool, index_mode: bool, single_link: bool, mode_matches: bool) -> bool {
@@ -101,19 +102,22 @@ priv fn fork_hints(source: Checkout, snapshot: ForkSnapshot, tree: str, index: s
 priv fn fork_attributes(source: Checkout, snapshot: ForkSnapshot, same_volume: bool) -> Option<str>
     needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
     if !same_volume || std.os.target() is .Windows || snapshot.entries.len() < 8192 { return .None }
-    let (ok, entries, text) = all {
+    let (ok, unsupported, text) = all {
         compatible(source.root)?,
-        capture_git(fork_git(source.root, ["ls-files", "-z", "-v", "--stage", "--", PLAIN, LF]))?,
+        capture_git(fork_git(source.root, ["ls-files", "-z", "--",
+            ":(exclude,attr:!filter !ident !working-tree-encoding !eol !crlf !text)",
+            ":(exclude,attr:!filter !ident !working-tree-encoding eol=lf !crlf)"]))?,
         capture_git(fork_git(source.root, ["ls-files", "-z", "--", LF]))?,
     }
-    if !ok || entries != snapshot.entries { return .None }
+    if !ok || !unsupported.is_empty() { return .None }
     .Some(move text)
 }
 
 priv fn stage_fork(source: Checkout, snapshot: ForkSnapshot, plan: Fork, tree: str, index: str,
-    same_volume: bool, clone: bool, profile: bool) -> ForkStage
+    same_volume: bool, clone: bool, profile: bool, cache_root: str) -> ForkStage
     needs { Verifier, Native, std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks }
     fails { std.sys.IoError } {
+    let last = if profile { std.perf.now_ns() } else { 0u64 }
     let (inventory, text) = all {
         fork_files(source, snapshot, plan)?,
         fork_attributes(source, snapshot, same_volume)?,
@@ -123,14 +127,25 @@ priv fn stage_fork(source: Checkout, snapshot: ForkSnapshot, plan: Fork, tree: s
     let seeds: Vec<Seed> = if (clone || std.os.target() is .Linux) && text is .Some(lf) {
         fork_seeds(source, snapshot, tree, files, tracked, lf, clone)?
     } else { [] }
+    let cache = fork_cache(cache_root, source, files, tracked, seeds)
+    profile_step(mut last, "fork paths and candidates")
     let staged = if std.os.target() is .MacOs && !seeds.is_empty() && source.head.len() == 40 {
-        let (_, rows) = stage_pipeline(source.root, tree, seeds)?
+        let (_, rows) = stage_pipeline(source.root, tree, seeds, false, cache.proofs)?
         move rows
     } else {
         if std.os.target() is .MacOs && !seeds.is_empty() { batch_directories(source.root, tree, mut seeds)? }
         stage_files(source.root, tree, seeds)
     }
+    profile_step(mut last, "fork stage and verify")
+    if profile && !cache.proofs.is_empty() {
+        let reused = 0u64
+        for i in 0..cache.proofs.len() {
+            if reused_stream(cache.proofs[i]) { reused += 1 }
+        }
+        std.sys.Stdio.eprintln("ketsuen: fork streams reused=$reused")
+    }
     let pending = fork_hints(source, snapshot, tree, index, files, tracked, seeds, staged, mut done, profile)?
     copy_fork(source.root, tree, files, clone, done)?
-    ForkStage { files: move files, tracked, text: move text, pending: move pending }
+    profile_step(mut last, "fork hints and remaining copies")
+    ForkStage { files: move files, tracked, text: move text, pending: move pending, cache: move cache }
 }

@@ -48,8 +48,10 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K27 | [Fork index admission](../fork_index.blood) | Two object widths × ten entries covering regular and executable files, links, gitlinks, flags, stages and traversal | 21 | 20 |
 | K28 | [Relative fork links](../fork_files.blood) | 12 lexical targets including sibling traversal within a selection, escape, absolute paths and Git metadata | 13 | 12 |
 | K29 | [Fork verification candidates](../fork_stage.blood) | All combinations of regular file, regular index mode, single link and matching executable bit | 17 | 16 |
+| K30 | [Repeated fork streams](../fork_cache.blood) | All combinations of zero saved ID or generation, changed donor generation or stream, zero copy generation and different copy stream | 65 | 64 |
+| K31 | [Darwin stream records](../clone.blood) | One complete record and 14 perturbations of size, masks, device, inode, generation, clone ID, sharing flags and references | 16 | 15 |
 
-The 29 graphs cover **464 states and 435 edges**. They prove the stated
+The 31 graphs cover **545 states and 514 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -203,8 +205,12 @@ versions, even when the CRLF path requires a private diff comparison.
 Clone-required Linux runs also check shared extents. Negative cases
 include index locks, checkout filters, occupied branches and paths, nested repositories, tracked files
 inside ignored directories, escaping links on Unix, intent-to-add,
-skip-worktree and unmerged entries. K26–K29 model argument, entry,
-link and candidate decisions, not filesystem identity or atomic publication.
+skip-worktree and unmerged entries. The Apple SHA-1 fixture separately
+requires actual stream reuse on the second fork, invalidation after a
+same-size edit with restored mtime and after staging it, and safe fallback
+on corrupt content or a dangling cache symlink. The runner confines the
+cache to each temporary fixture. K26–K31 model argument, entry, link,
+candidate and stream decisions, not APFS semantics or atomic publication.
 
 The [Pulumi runner](../tools/pulumi.blood) separately checks every measured
 checkout against an isolated reference: commit, index tree, clean tracked

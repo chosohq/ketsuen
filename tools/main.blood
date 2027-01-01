@@ -14,11 +14,13 @@ priv fn invoke(repo: Fixture, dir: str, program: str, move args: Vec<str>, git_v
     cmd.cwd = dir.clone()
     let env: Vec<str> = []
     for (key, value) in std.sys.Env.vars() {
-        if !key.starts_with("GIT_") && !key.starts_with("KETSUEN_") && !key.starts_with("SAP_") {
+        if !key.starts_with("GIT_") && !key.starts_with("KETSUEN_") && !key.starts_with("SAP_")
+            && key != "XDG_CACHE_HOME" {
             env.push("$key=$value")
         }
     }
     env.push("GIT_CONFIG_GLOBAL=${repo.base}/empty")
+    env.push("XDG_CACHE_HOME=${repo.base}")
     env.push("GIT_CONFIG_NOSYSTEM=1")
     env.push("KETSUEN_STATS=1")
     if std.sys.Env.var("KETSUEN_PROFILE") == .Some("1") {
@@ -405,6 +407,13 @@ priv fn check() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         let fork = Fixture { cli: std.sys.Fs.resolve(binary)?, base: fork_dir.path(), source: fork_dir.join("source")? }
         initialize(fork, format)?
         fork_fixture(fork, args.contains("--require-clone"))?
+        if format == "sha1" && std.os.target() is .MacOs && std.sys.Env.var("KETSUEN_TEST_APPLE") == .Some("1") {
+            let temp = std.r#test.TempDir.new_in(root, "fork-cache")?
+            defer std.r#test.TempDir.close_quiet(move temp)
+            let batch = Fixture { cli: std.sys.Fs.resolve(binary)?, base: temp.path(), source: temp.join("source")? }
+            initialize(batch, format)?
+            stream_fork_fixture(batch)?
+        }
         if args.contains("--refs") {
             refs_checkout(repo)?
             std.sys.Stdio.write_out("$format: ReFS aligned and partial extents, includes and isolation passed\n")?

@@ -1,0 +1,179 @@
+namespace ketsuen
+
+priv const FORK_MAGIC: str = "Ketsuen/APFS/1\0"
+priv const FORK_LIMIT: u64 = 1000000
+
+priv struct ForkProof {
+    priv device: u64
+    priv inode: u64
+    priv saved: Option<StreamId> = .None
+    priv stream: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    priv generation: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
+    priv reused: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
+}
+
+priv struct ForkCache {
+    priv path: str = ""
+    priv key: [u8; 32] = [0u8; 32]
+    priv proofs: Vec<ForkProof> = []
+    priv previous: Option<std.sys.Stat> = .None
+}
+
+priv fn fork_cache_root() -> str needs { std.sys.Env } {
+    if !(std.os.target() is .MacOs) || !sha1dc.consecutive_blocks()
+        || std.sys.Env.var("KETSUEN_VERIFY_GIT") == .Some("1") { return "" }
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(dir) && dir.starts_with("/") { return dir }
+    let home = std.sys.home_dir() ?? return ""
+    if !home.starts_with("/") { return "" }
+    at(home, "Library/Caches")
+}
+
+priv fn private_owner(raw: std.sys.CStat, kind: std.sys.FileKind) -> bool {
+    let info = std.sys.stat_meta(raw)
+    info.kind == kind && info.file_id().is_some() && info.mode & 63 == 0
+        && std.os.current_euid() == .Some(std.sys.stat_uid(raw))
+}
+
+priv fn valid_stream_file(bytes: [u8]) -> bool {
+    let base = FORK_MAGIC.len() + 64
+    if bytes.len < base || bytes.len > base + FORK_LIMIT * 12 || (bytes.len - base) % 12 != 0
+        || !std.bytes.eq(bytes[..FORK_MAGIC.len()], FORK_MAGIC) { return false }
+    let end = bytes.len - 32
+    std.bytes.eq(std.crypto.sha256(bytes[..end]), bytes[end..])
+}
+
+priv fn fork_cache(root: str, source: Checkout, files: Vec<ForkFile>, tracked: u64, seeds: Vec<Seed>)
+    -> ForkCache from {} needs { std.os.Libc, std.sys.Fs } {
+    if root.is_empty() || source.head.len() != 40 || seeds.len() < 128 || seeds.len() > FORK_LIMIT { return .{} }
+    let dir = at(root, "ketsuen")
+    if (std.sys.Fs.resolve(root) ?? return ForkCache {}) != root || std.path.is_under_in(.Posix, dir, source.root)
+        || dir == source.root { return .{} }
+    if !(std.sys.Fs.exists(dir) ?? return ForkCache {}) {
+        std.sys.Fs.create_dir_mode(dir, 448) ?? return ForkCache {}
+    }
+    if !private_owner(std.os.lstat(dir) ?? return ForkCache {}, .Dir) { return .{} }
+    let name = "fork-"
+    std.enc.push_hex(mut name, std.crypto.sha256(source.admin), 32)
+    let cache = ForkCache { path: at(dir, name), proofs: Vec.with_capacity<ForkProof>(seeds.len()) }
+    let data = std.bytes.Bytes.with_capacity(seeds.len() * 160)
+    for i in 0..tracked {
+        let j = cache.proofs.len()
+        if j == seeds.len() { break }
+        let file = seeds[j]
+        if files[i].name != file.name { continue }
+        let info = files[i].info
+        data.push_str(file.name)
+        data.push_byte(0)
+        data.push_str(file.oid)
+        data.push_byte(if file.lf { 1 } else { 0 })
+        data.push_u16_be(info.mode)
+        data.push_u64_be(info.dev)
+        data.push_u64_be(info.inode)
+        data.push_u64_be(info.len)
+        data.push_u64_be(info.modified.ns.to_u64())
+        data.push_u64_be(info.changed.ns.to_u64())
+        cache.proofs.push(ForkProof { device: info.dev, inode: info.inode })
+    }
+    if cache.proofs.len() != seeds.len() { return .{} }
+    cache.key = std.crypto.sha256(data.view_of())
+    let fd = std.os.open(cache.path, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) catch {
+        std.os.Errno { code } if code == std.os.ENOENT => return move cache,
+        std.os.Errno { .. } => return .{},
+    }
+    defer std.os.close_quiet(move fd)
+    let raw = fd.fstat() ?? return .{}
+    if !private_owner(raw, .File) || std.sys.stat_nlink(raw) != 1 { return .{} }
+    let saved = std.sys.Fs.read_regular_bounded_fd(fd, FORK_MAGIC.len() + 64 + FORK_LIMIT * 12) ?? return .{}
+    let bytes = saved.view_of()
+    if !valid_stream_file(bytes) { return .{} }
+    cache.previous = .Some(std.sys.stat_meta(raw))
+    let base = FORK_MAGIC.len() + 32
+    if bytes.len != base + seeds.len() * 12 + 32 || !std.bytes.eq(bytes[FORK_MAGIC.len()..base], cache.key) {
+        return move cache
+    }
+    for i in 0..seeds.len() {
+        let start = base + i * 12
+        let generation = std.bytes.load_u32_be(bytes, start)
+        let stream = std.bytes.load_u64_be(bytes, start + 4)
+        if generation != 0 && stream != 0 {
+            cache.proofs[i].saved = .Some(StreamId { generation, data: stream })
+        }
+    }
+    move cache
+}
+
+priv fn stream_matches(saved: StreamId, donor: StreamId, copy: StreamId) -> bool {
+    saved.data != 0 && saved.generation != 0 && donor == saved && copy.data == donor.data && copy.generation != 0
+}
+
+priv fn reuse_fork_stream(root: str, path: str, file: Seed, proof: ForkProof) -> Option<std.sys.CStat> from {}
+    needs { Native, std.os.Libc } {
+    let saved = proof.saved ?? return .None
+    let raw = std.os.lstat(path) ?? return .None
+    let info = std.sys.stat_meta(raw)
+    if info.dev != proof.device || info.inode == proof.inode || info.kind != .File || info.nlink != 1
+        || (info.mode.to_u32() & 4095) != file.mode || std.sys.stat_flags(raw) != 0 { return .None }
+    let copy = apple_stream(path, info.dev, info.inode, true) ?? return .None
+    let donor = apple_stream(at(root, file.name), proof.device, proof.inode) ?? return .None
+    if !stream_matches(saved, donor, copy) { return .None }
+    let after = std.os.lstat(path) ?? return .None
+    if !stable_clone(file, info, std.sys.stat_meta(after), false) { return .None }
+    proof.reused.store(true, .Relaxed)
+    .Some(after)
+}
+
+priv fn record_fork_stream(root: str, path: str, file: Seed, proof: ForkProof, raw: std.sys.CStat)
+    needs { Native, std.os.Libc } {
+    let info = std.sys.stat_meta(raw)
+    if info.len == 0 || info.dev != proof.device || info.inode == proof.inode { return }
+    let copy = apple_stream(path, info.dev, info.inode) ?? return
+    let donor = apple_stream(at(root, file.name), proof.device, proof.inode) ?? return
+    if copy.data != donor.data || std.sys.stat_meta(std.os.lstat(path) ?? return) != info { return }
+    proof.generation.store(donor.generation, .Relaxed)
+    proof.stream.store(donor.data, .Relaxed)
+}
+
+priv fn reused_stream(proof: ForkProof) -> bool { proof.reused.load(.Relaxed) }
+
+priv fn append_stream(proof: ForkProof, mut data: std.bytes.Bytes) -> bool {
+    if reused_stream(proof) && proof.saved is .Some(saved) {
+        data.push_u32_be(saved.generation)
+        data.push_u64_be(saved.data)
+        return false
+    }
+    let stream = proof.stream.load(.Relaxed)
+    data.push_u32_be(proof.generation.load(.Relaxed))
+    data.push_u64_be(stream)
+    stream != 0
+}
+
+priv fn save_fork_streams(cache: ForkCache) needs { Native, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if cache.proofs.is_empty() { return }
+    let data = std.bytes.Bytes.with_capacity(FORK_MAGIC.len() + 64 + cache.proofs.len() * 12)
+    data.push_str(FORK_MAGIC)
+    data.push_bytes(cache.key)
+    let changed = false
+    for i in 0..cache.proofs.len() {
+        if append_stream(cache.proofs[i], mut data) { changed = true }
+    }
+    if !changed { return }
+    let digest = std.crypto.sha256(data.view_of())
+    data.push_bytes(digest)
+    let output = std.sys.AtomicFile.create(cache.path, 384)?
+    output.write_all(data.view_of()) catch {
+        e => {
+            std.sys.AtomicFile.abort(move output)
+            fail e
+        },
+    }
+    if cache.previous is .Some(before) {
+        if (try std.sys.Fs.lstat(cache.path)) is .Ok(now) && now == before {
+            std.sys.AtomicFile.commit(move output)?
+        } else { std.sys.AtomicFile.abort(move output) }
+    } else {
+        let (temp, fd) = std.sys.AtomicFile.into_parts(move output)
+        defer std.sys.Fs.close_quiet(move fd)
+        let path = temp.to_str_lossy()
+        if !move_new(path, cache.path) { std.os.unlink_quiet(path) }
+    }
+}
