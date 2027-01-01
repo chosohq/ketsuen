@@ -72,7 +72,7 @@ jobs:
           ./git-ketsuen doctor --json | grep -q '"sha1_verifier":"apple-sha1"'
           otool -tv git-ketsuen > "$RUNNER_TEMP/instructions"
           for op in sha1c sha1m sha1p sha1su0 sha1su1; do
-            grep -Ec "[[:space:]]$op[.[:space:]]" "$RUNNER_TEMP/instructions"
+            grep -Ec "[[:space:]]${op}[.[:space:]]" "$RUNNER_TEMP/instructions"
           done
       - name: Verify real shared extents on XFS and Btrfs
         if: runner.os == 'Linux'
@@ -99,12 +99,24 @@ jobs:
             sudo umount "$KETSUEN_TEST_DIR"
             trap - EXIT
           done
-      - name: Bundle binary, documentation and license
+      - name: Verify release version
         run: |
           test "$(./git-ketsuen --version)" = "ketsuen $(awk -F'"' '/^    version:/ { print $2 }' package.blood)"
+      - name: Stage the tested Mac executable for signing
+        if: runner.os == 'macOS' && inputs.production
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-unsigned-signing-input
+          path: git-ketsuen
+          if-no-files-found: error
+          retention-days: 1
+      - name: Bundle binary, documentation and license
+        if: runner.os != 'macOS' || !inputs.production
+        run: |
           mkdir dist
           tar -czf "dist/ketsuen-${{ matrix.platform }}.tar.gz" git-ketsuen README.md LICENSE NOTICE
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os != 'macOS' || !inputs.production
         with:
           name: ketsuen-${{ matrix.platform }}
           path: dist/*
@@ -212,6 +224,7 @@ jobs:
 
   bundle:
     name: Validate distribution
+    if: ${{ !inputs.production }}
     needs: [native, windows-x86_64, windows-arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -224,14 +237,4 @@ jobs:
           pattern: ketsuen-*
           path: inputs
       - name: Verify five tested binaries, package and checksum
-        id: bundle
         run: bash scripts/package
-      - name: Upload production distribution
-        if: inputs.production
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: ketsuen-production-${{ steps.bundle.outputs.version }}-${{ github.sha }}
-          path: dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 30

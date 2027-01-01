@@ -2,24 +2,35 @@
 
 ## Build
 
-Use **Actions → Production build → Run workflow** on an approved branch
-or tag. GitHub lists a manual workflow after its file reaches the default
-branch. The selected ref must also contain the workflow. The job has
-read-only repository permissions. It does not create tags, publish a
-GitHub Release, sign executables or change an installation.
+After [one-time Apple setup](#apple-signing-setup), use **Actions →
+Production build → Run workflow** and select the **default branch**.
+Other branches and tags are skipped. Review the exact commit before
+approving the `production` deployment. Every production build requires
+Developer ID signing and notarization of the Mac CLI. There is no
+unsigned fallback. The workflow has read-only repository permissions;
+it does not create tags, publish a GitHub Release or install anything.
 
 The [manual workflow](../.github/workflows/production.yml) calls the
-[same native matrix](../.github/workflows/check.yml) as pull requests at
-the selected revision. It verifies toolchain hashes, checks and lints
+[same native matrix](../.github/workflows/check.yml) as pull requests.
+It verifies toolchain hashes, checks and lints
 Blood, proves the [policy models](verification.md), builds and exercises
 the release executables. Windows ARM64 is built on Windows x64 and
-tested on a native ARM64 runner. The [packager](../scripts/package)
-consumes those binaries without compiling again. It checks machine types
-and bundled documents. A missing platform, failed fixture or unexpected
-architecture prevents the combined upload.
+tested on a native ARM64 runner. Normal **Check** runs validate an
+unsigned distribution without using Apple credentials.
+
+After all native checks pass, an isolated Mac job [signs](../scripts/sign-apple)
+the tested executable in a temporary keychain with hardened runtime and
+a secure timestamp. It submits a ZIP containing only that executable to
+Apple, requires `Accepted` from `notarytool` within 30 minutes and runs
+an online notarization check. The `.tar.gz` contains the same signed
+bytes. The final job verifies its SHA-256 against the signing job, then
+the [packager](../scripts/package) checks all five machine types and
+bundled documents without recompiling. A missing secret, failed check or
+notarization timeout stops the combined upload.
 
 Download **ketsuen-production-VERSION-COMMIT** from the successful run,
-not the intermediate Windows test bundle. The combined artifact contains
+not `macos-unsigned-signing-input` or `windows-arm64-test-input`. Those
+are one-day job inputs, not releases. The combined artifact contains
 three Unix `.tar.gz` files, two Windows `.zip` files, `BUILD.txt` and
 `SHA256SUMS`. Retention is 30 days or the repository maximum if shorter.
 Before installing:
@@ -30,8 +41,21 @@ Before installing:
 2. From the unpacked distribution, run `sha256sum -c SHA256SUMS` on
    Linux or `shasum -a 256 -c SHA256SUMS` on macOS. On Windows compare
    `Get-FileHash -Algorithm SHA256 .\ketsuen-*.zip` to the summary.
-3. Extract only the matching platform archive. Keep the previous binary
-   for rollback. Put `git-ketsuen` or `git-ketsuen.exe` on PATH and check
+3. Extract only the matching platform archive. On macOS, check the
+   Developer ID Application authority, expected `TeamIdentifier`,
+   `runtime` flag and `Timestamp`, then verify the notarization:
+
+   ```sh
+   codesign --display --verbose=4 ./git-ketsuen
+   codesign --verify --strict --verbose=4 -R="notarized" --check-notarization ./git-ketsuen
+   ```
+
+   The ticket cannot be stapled to a bare CLI or `.tar.gz`. The online
+   check and first launch on a new Mac may need access to Apple. Use
+   [Apple's `codesign` check for other code](https://developer.apple.com/forums/thread/130560);
+   `spctl --type execute` can reject bare tools even when notarized.
+4. Keep the previous binary for rollback. Put `git-ketsuen` or
+   `git-ketsuen.exe` on PATH and check
    `git ketsuen --version` and `git ketsuen doctor --json` on the target
    volume. Test an ordinary detached checkout and removal in a disposable
    repository before rolling out.
@@ -44,6 +68,49 @@ The vendor SDK stays untouched. Linux glibc x64 automatically selects
 The portable backend is collision-checked too. A raw `blood build` is
 not the distribution build: it cannot build the temporary Apple standard
 library or link both Linux CPU targets.
+
+## Apple signing setup
+
+1. In GitHub **Settings → Environments**, create `production`. Under
+   **Deployment branches and tags**, select **Selected branches and tags**
+   and add only the exact default **branch**, not a tag or wildcard. Update
+   this rule if the default branch changes. Protect that branch, require
+   review of workflow and script changes, and configure required deployment
+   reviewers with self-review and administrator bypass disabled where
+   supported. Never approve a deployment from unreviewed code.
+2. On a trusted Mac, have the Apple Developer Program Account Holder
+   [create a Developer ID Application certificate](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/)
+   using a certificate signing request from Keychain Access. Install it
+   on that Mac. Under **My Certificates**, export the identity **with
+   its private key** as a password-protected `.p12`. Do not use Developer
+   ID Installer, Apple Development or a cloud-only signing key.
+3. In **App Store Connect → Users and Access → Integrations → App Store
+   Connect API → Team Keys**, have an admin [generate a dedicated team
+   key](https://developer.apple.com/documentation/appstoreconnectapi/creating-api-keys-for-app-store-connect-api)
+   with the Developer role for the same team. Request API access first
+   if needed. Record the Key ID and Issuer ID and download the `.p8`
+   immediately; it is available only once. The team key is not limited
+   to this CLI.
+4. In the `production` environment, use **Add environment secret** for
+   each value below. Use secrets even for IDs, not variables or repository
+   secrets. On macOS, copy each file as single-line Base64 using
+   `base64 -i path/to/file | pbcopy`. Base64 is not encryption. Keep both
+   originals and the password private; never paste them into logs, issues
+   or workflow inputs.
+
+   | GitHub environment secret | Value |
+   | --- | --- |
+   | `APPLE_TEAM_ID` | Ten-character Team ID from Apple Developer membership details |
+   | `APPLE_CERTIFICATE_P12_BASE64` | Base64 of the exported `.p12` containing one Developer ID Application identity |
+   | `APPLE_CERTIFICATE_PASSWORD` | Password used to export the `.p12`, not Base64 |
+   | `APPLE_NOTARY_KEY_BASE64` | Base64 of the entire `AuthKey_….p8` file |
+   | `APPLE_NOTARY_KEY_ID` | App Store Connect team Key ID |
+   | `APPLE_NOTARY_ISSUER_ID` | App Store Connect Issuer ID (UUID), not the Team ID |
+
+Only the signing step receives these secrets. No Apple ID password,
+provisioning profile or persistent runner keychain is needed. If Apple
+rejects the submission, use the submission ID in the signing log with
+`xcrun notarytool log` on a trusted Mac to investigate before retrying.
 
 ## Checkout design and failure boundaries
 
@@ -84,4 +151,5 @@ These checks cannot guarantee behavior on every filesystem, under
 arbitrary concurrent mutations, or after a power loss. Blood 0.0.28 is
 pre-1.0 and its Windows toolchain is experimental. Neither the digest
 implementation nor the native boundaries have an independent security
-audit. These builds are not notarized or Authenticode-signed.
+audit. Only the production Mac CLI is Developer ID signed and notarized.
+Windows binaries are not Authenticode-signed; Linux binaries are unsigned.
