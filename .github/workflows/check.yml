@@ -51,6 +51,13 @@ jobs:
           echo "$RUNNER_TEMP/sdk" >> "$GITHUB_PATH"
       - name: Check, prove, build and exercise the CLI
         run: bash scripts/check
+      - name: Check for ARM SHA instructions in the Apple release
+        if: runner.os == 'macOS'
+        run: |
+          otool -tv git-ketsuen > "$RUNNER_TEMP/instructions"
+          for op in sha1c sha1m sha1p sha1su0 sha1su1; do
+            grep -Ec "[[:space:]]$op[.[:space:]]" "$RUNNER_TEMP/instructions"
+          done
       - name: Verify real shared extents on XFS and Btrfs
         if: runner.os == 'Linux'
         run: |

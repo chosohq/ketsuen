@@ -90,6 +90,15 @@ Blood's default direct x64 build targets v3, **not** automatic dispatch.
 With `KETSUEN_PROFILE=1`, an eligible Linux SHA-1 checkout reports whether
 the runtime selected v3. Neither the binary nor the CPU probe needs Bash.
 
+On Apple Silicon, `bash scripts/build` uses Blood's ARM SHA-1 instructions
+with collision detection. Blood 0.0.28 keeps its block operation private,
+so the script builds a temporary standard library from the checksum-pinned
+Blood sources with a [small public wrapper](apple/sha1_blocks.blood).
+It does not change your installed compiler or libraries. Set
+`KETSUEN_BLOOD_SOURCE` to the matching local source archive to avoid the
+download. A direct `blood --frozen build --release -o git-ketsuen` uses
+the stock library and the portable checked verifier instead.
+
 Two library packages can also be used without the CLI:
 [cpudispatch](pkg/cpudispatch) selects the CPU target and
 [sha1dc](pkg/sha1dc) verifies streams. Both are pure Blood and request
@@ -203,9 +212,10 @@ checkout. Standalone `include` returns a failure status on errors.
    extra entries, special files and links. Bounded Blood workers hash the
    **cloned bytes** as Git blobs and check metadata before and after reading.
    Ketsuen uses a Blood SHA-1 collision detector and Blood's standard SHA-256.
-   On Linux and macOS, one worker can check eight SHA-1 streams together.
-   On macOS, workers begin checking completed directories without waiting
-   for the last directory clone.
+   Linux can check eight SHA-1 streams together. The Apple Silicon release
+   screens eight consecutive blocks of one file together, then uses the
+   CPU's SHA instructions in file order. macOS workers can start on
+   completed directories without waiting for the last directory clone.
    Repeated plain blobs of the same mode can reuse one verified sample
    by reflinking it to distinct inodes. Git writes rejected files. Linux
    leaves root files smaller than 4 KiB to Git: individually reflinking

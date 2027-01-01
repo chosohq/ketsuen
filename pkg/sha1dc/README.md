@@ -29,6 +29,12 @@ On `false`, no state advances: replay those same bytes with `dc_update`
 per lane to isolate any rejection. Use the scalar API for tails and
 finish each lane separately. No CPU probe is needed for this API.
 
+`consecutive_blocks()` reports the single-stream backend compiled into
+the package. It returns `false` with the stock SDK. The [Apple release
+build](../../scripts/build-apple) stages a replacement backend using
+Blood's own ARM SHA block compressor. `dc_update` and `dc_finish` keep
+the same checked streaming contract. See [verification](../../docs/verification.md#apple-silicon).
+
 `accelerated` is for a **trusted equivalent** implementation, not a
 general hashing callback. It lends a temporary array of eight five-word
 states after the same input checks. Only return `true` after checking

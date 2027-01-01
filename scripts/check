@@ -25,7 +25,7 @@ bash scripts/build --check
 cd tools
 check_package
 if [[ $(uname -s) == Darwin ]]; then
-  blood --frozen run -- --require-clone
+  KETSUEN_PROFILE=1 KETSUEN_TEST_APPLE=1 blood --frozen run -- --require-clone
 else
   blood --frozen run
 fi

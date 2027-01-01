@@ -40,8 +40,9 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K19 | [CPU target](../pkg/cpudispatch/x86.blood) | All bits enabled, then each of the 17 required x86 features missing individually | 19 | 18 |
 | K20 | [Native return](../streams.blood) | Return codes 0, 1 and 2 crossed with trap codes 0, 1 and −1 | 10 | 9 |
 | K21 | [Multiple stream workers](../streams.blood) | Linux or APFS, one or three CPUs, 15 or 16 files, descriptor limit 23 or 24 | 17 | 16 |
+| K22 | [APFS worker cap](../pipeline.blood) | More than 18 tasks with one or three CPUs, 151 or 152 files, 227 or 228 descriptors, stock or consecutive backend | 17 | 16 |
 
-The 21 graphs cover **328 states and 307 edges**. They prove the stated
+The 22 graphs cover **345 states and 323 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -77,7 +78,8 @@ states unchanged for individual rechecking.
 K19 models single omissions. The package tests also clear every bit of
 each register independently, use the minimum accepted mask, and omit each
 leaf. K20 checks the return contract, not the implementation of the ABI.
-K21 checks when a second worker is possible; tests check the exact caps.
+K21 checks when a second worker is possible. K22 checks the additional
+concurrency ceiling for consecutive streams. Tests check the exact caps.
 On glibc x64, `bash scripts/check` includes the [linked tests](../linux/host/dispatch_tests.blood)
 with normal selection and with AVX2 disabled. The v3 library is built
 even on older CPUs but must not execute there. The compiler's target
@@ -108,6 +110,36 @@ instead. Unequal tails, final padding and incomplete groups use the scalar
 detector. Native tests put both Git fixtures in each lane, vary lengths and
 compare independent streams with standard SHA-1. The block operation has
 a zero-allocation and zero-buffer-copy budget.
+
+### Apple Silicon
+
+The [Apple build](../scripts/build-apple) stages Blood 0.0.28's standard
+library and one [wrapper](../apple/sha1_blocks.blood) in a temporary
+directory. It verifies the source archive before extraction, then uses
+[Blood's documented `--std-store` build](https://github.com/anomalyco/blood/blob/v0.0.28/docs/compiler-workflow.md#measure).
+The wrapper calls the same `sha1_compress_hw` as `std.crypto.Sha1` with
+five state words and a whole number of blocks. No application intrinsics,
+external digest library, compiler change or installed SDK edits are needed.
+The stock library and the independently fetched package remain usable.
+
+The [consecutive verifier](../apple/sha1dc_backend.blood) screens a
+512-byte group in parallel using the existing detector, not eight separate
+digests. It advances the hardware digest in file order. For each block
+requiring confirmation it saves the state immediately before the block
+and passes the actual before/after pair to the existing scalar confirmation.
+The second screen reads only schedule words 35–64; the full 80 words are
+available for confirmation. If the hardware operation declines without
+advancing, the checked scalar path resumes at the first unprocessed block.
+Short groups, partial blocks and final padding use the checked scalar path.
+Rejection is final; a plain digest can never override it.
+
+`bash scripts/check` on Apple Silicon tests the stock workspace first, then
+the release backend, requiring the hardware operation to succeed and to
+match the portable state. [Apple tests](../apple/apple_tests.blood) place
+both published fixtures into longer messages to exercise full groups.
+The Mac job also checks the executable for ARM SHA instructions. The
+clone-required fixture requires consecutive verification for SHA-1 but
+not SHA-256.
 
 [Detector tests](../pkg/sha1dc/sha1dc_tests.blood) cover every two-part split for
 messages 0–260 bytes long, a million-byte stream and both

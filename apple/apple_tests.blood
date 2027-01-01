@@ -1,0 +1,29 @@
+namespace sha1dc
+
+test "Apple release executes hardware SHA-1 with the checked stream backend" {
+    let data = [0u8; 1024]
+    let fast = CheckedSha1.new()
+    let reference = CheckedSha1.new()
+    assert consecutive_blocks()
+    assert !std.crypto.try_sha1_blocks(mut fast.state, data[..63])
+    assert fast.state == reference.state
+    assert std.crypto.try_sha1_blocks(mut fast.state, data)
+    assert dc_scalar(mut reference.state, data)
+    assert fast.state == reference.state
+    let checked = CheckedSha1.new()
+    assert dc_blocks(mut checked.state, data)
+    assert checked.state == reference.state
+}
+
+test "consecutive blocks reject both Git regressions inside and across groups" {
+    provide { std.sys.SystemFs } {
+        for name in ["shattered-prefix", "sha-mbles-1"] {
+            let sample = std.sys.Fs.read("testdata/$name.bin")?
+            let data = [0u8; 1024]
+            let _ = std.slice.copy_bytes(mut data, sample)
+            for split in [0u64, 1, 63, 64, 511, 512, 513, 1024] {
+                assert checked_parts(data[..split], data[split..]).is_none()
+            }
+        }
+    }
+}

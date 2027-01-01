@@ -23,12 +23,13 @@ priv enum Rule {
     CpuTarget,
     NativeReturn,
     StreamWidth,
+    AppleWidth,
 }
 
-priv const RULES: [Rule; 21] = [
+priv const RULES: [Rule; 22] = [
     .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
     .Workers, .Run, .ArmWorkers, .CheckedBlob, .VectorBlocks, .TargetPlan, .IndexMatch,
-    .CpuTarget, .NativeReturn, .StreamWidth,
+    .CpuTarget, .NativeReturn, .StreamWidth, .AppleWidth,
 ]
 
 priv fn Rule.id(rule: Rule) -> str {
@@ -54,6 +55,7 @@ priv fn Rule.id(rule: Rule) -> str {
         .CpuTarget => "K19",
         .NativeReturn => "K20",
         .StreamWidth => "K21",
+        .AppleWidth => "K22",
     }
 }
 
@@ -80,6 +82,7 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .CpuTarget => 18,
         .NativeReturn => 9,
         .StreamWidth => 16,
+        .AppleWidth => 16,
     }
 }
 
@@ -106,6 +109,7 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .CpuTarget => n == 0,
         .NativeReturn => n == 3,
         .StreamWidth => n == 7 || n == 15,
+        .AppleWidth => n == 15,
     }
 }
 
@@ -201,6 +205,12 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
             let count = if n & 2 != 0 { 16u64 } else { 15u64 }
             let limit = if n & 4 != 0 { 24u64 } else { 23u64 }
             stream_workers(cores, count, limit, n & 8 != 0) > 1
+        },
+        .AppleWidth => {
+            let cores = if n & 1 != 0 { 3u64 } else { 1u64 }
+            let count = if n & 2 != 0 { 152u64 } else { 151u64 }
+            let limit = if n & 4 != 0 { 228u64 } else { 227u64 }
+            pipeline_width(cores, count, limit, n & 8 == 0) > 18
         },
     }
 }
@@ -311,7 +321,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 21
+        assert proved == 22
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }
@@ -324,6 +334,15 @@ test "stream workers respect CPU, descriptor, file and platform bounds" {
     assert stream_workers(12, 1024, 1024, true) == 32
     assert stream_workers(12, 1024, 256, true) == 21
     assert stream_workers(12, 39, 256, true) == 4
+}
+
+test "Apple hardware workers stay bounded on small machines and short runs" {
+    assert pipeline_width(3, 1024, 1024, true) == 18
+    assert pipeline_width(2, 1024, 1024, true) == 12
+    assert pipeline_width(1, 1024, 1024, true) == 1
+    assert pipeline_width(12, 1024, 1024, true) == 32
+    assert pipeline_width(12, 1024, 256, true) == 21
+    assert pipeline_width(3, 39, 256, true) == 4
 }
 
 test "Windows checkout workers respect explicit settings and cap automatic parallelism" {

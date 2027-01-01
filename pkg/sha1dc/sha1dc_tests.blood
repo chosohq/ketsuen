@@ -103,3 +103,24 @@ test "a failed accelerator cannot commit partial state" {
         assert dc_finish(move state) == .Some(std.crypto.sha1(""))
     }
 }
+
+test "checked streams match Git IDs across consecutive blocks and uneven updates" {
+    let data = [0u8; 8192]
+    let word = 37u32
+    for i in 0..data.len() {
+        word = word.wrapping_mul(1664525).wrapping_add(1013904223)
+        data[i] = (word >> 24).to_u8()
+    }
+    for n in [511u64, 512, 513, 567, 568, 575, 576, 639, 640, 1024, 8192] {
+        let expected = std.crypto.sha1(data[..n])
+        assert checked_parts(data[..n], "") == .Some(expected)
+        for split in [0u64, 1, 63, 64, 511, 512, 513, 1023, 1024, n] {
+            if split <= n { assert checked_parts(data[..split], data[split..n]) == .Some(expected) }
+        }
+    }
+    if consecutive_blocks() {
+        let h = CheckedSha1.new()
+        dc_update(mut h, data)
+        assert dc_finish(move h) == .Some(std.crypto.sha1(data))
+    }
+}

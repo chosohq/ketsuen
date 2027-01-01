@@ -1,0 +1,6 @@
+namespace std.crypto
+
+pub fn try_sha1_blocks(mut state: [u32; 5], data: [u8]) -> bool {
+    if data.len % 64 != 0 { return false }
+    sha1_compress_hw(mut state, data)
+}

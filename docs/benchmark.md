@@ -27,9 +27,12 @@ Three constraints informed the implementation:
   waiting for all other directories. This combines
   [Git's directory locality](https://git-scm.com/docs/parallel-checkout)
   with [Sap's observations about adjacent claims](https://github.com/rtzll/sap/blob/3e2caaa6bcfe19b073f14c4839f543693f7c35f7/docs/benchmark.md).
-  APFS can schedule ten verification tasks per available CPU, at most
-  32, with eight 128 KiB buffers per task. Linux uses two tasks per CPU,
-  at most 12, with eight 256 KiB buffers. Both cap the count by complete
+  The Apple Silicon release schedules up to six tasks per available CPU
+  with one 256 KiB buffer each. It verifies consecutive blocks from the
+  same file, so it need not keep eight descriptors and buffers active
+  per task. The portable APFS build uses up to ten tasks per CPU with
+  eight 128 KiB buffers per task. Both cap at 32 tasks. Linux uses two tasks per CPU,
+  at most 12, with eight 256 KiB buffers. All cap the count by complete
   groups of eight files and reserve 12 descriptor slots per task, with a
   one-task minimum. A blocked read can lend its CPU slot to another task;
   Linux reads below 16 KiB avoid the scheduler handoff.

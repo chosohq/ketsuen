@@ -196,6 +196,9 @@ priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<
         let .Some(stat) = before else { return .None }
         (stat, move rows)
     } else if std.os.target() is .MacOs && (parallel || (files.len() >= 8 && target.head.len() == 40)) {
+        if last != 0 {
+            std.sys.Stdio.eprintln("ketsuen: consecutive SHA-1=${sha1dc.consecutive_blocks()}")
+        }
         let (before, (groups, rows)) = if parallel {
             all {
                 confirm_target(dest, index, input)?,

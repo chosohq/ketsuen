@@ -16,7 +16,8 @@ priv linear struct Pipeline {
 priv fn queue_files(pipe: Pipeline, start: u64, end: u64, batched: bool) {
     let first = start
     while first < end {
-        let last = first + std.num.min(4u64, end - first)
+        let span = if sha1dc.consecutive_blocks() { 8u64 } else { 4u64 }
+        let last = first + std.num.min(span, end - first)
         let _ = pipe.jobs.send(.Files { first, end: last, batched })
         first = last
     }
@@ -65,10 +66,30 @@ priv fn stop_pipeline(move pipe: Pipeline) {
     std.sync.Channel.release(move jobs)
 }
 
+priv fn stage_consecutive(pipe: Pipeline, root: str, temp: str, files: Vec<Seed>, mut batches: Vec<Group>)
+    -> Vec<(u64, std.sys.CStat)> needs { Native, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let rows: Vec<(u64, std.sys.CStat)> = []
+    let buffer = std.bytes.Bytes.with_capacity(262144)
+    while ready_run(pipe, root, temp, files, mut batches)? is .Some((start, end, batched)) {
+        for i in start..end {
+            let file = files[i]
+            if !batched && file.sample != i { continue }
+            file.batched = batched
+            if (stage_one(root, temp, file, mut buffer) ?? .None) is .Some(raw) { rows.push((i, raw)) }
+        }
+    }
+    rows
+}
+
+priv fn pipeline_width(cores: u64, count: u64, limit: u64, consecutive: bool) -> u64 {
+    let width = stream_workers(cores, count, limit, true)
+    if consecutive { std.num.min(width, std.num.max(1u64, std.num.min(cores, 8u64) * 6)) } else { width }
+}
+
 priv fn stage_pipeline(root: str, temp: str, files: Vec<Seed>) -> (Vec<Group>, Vec<Option<std.sys.CStat>>)
     needs { Verifier, Native, std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let mode = checkout_mode(at(temp, "directory"), 511)?
-    let width = stream_workers(std.tasks.Tasks.width(), files.len(), std.os.nofile_soft_limit(), true)
+    let width = pipeline_width(std.tasks.Tasks.width(), files.len(), std.os.nofile_soft_limit(), sha1dc.consecutive_blocks())
     let pipe = Pipeline {
         jobs: std.sync.Channel.new<Job>(0), pending: std.sync.Atomic.new(1u64), mode,
         limit: std.num.max(128u64, files.len() / 4),
@@ -80,7 +101,11 @@ priv fn stage_pipeline(root: str, temp: str, files: Vec<Seed>) -> (Vec<Group>, V
         std.tasks.for_n_bounded(width, 32) { _ =>
             let batches: Vec<Group> = []
             try {
-                let rows = stage_streams(root, temp, files) { => ready_run(pipe, root, temp, files, mut batches)? }?
+                let rows = if sha1dc.consecutive_blocks() {
+                    stage_consecutive(pipe, root, temp, files, mut batches)?
+                } else {
+                    stage_streams(root, temp, files) { => ready_run(pipe, root, temp, files, mut batches)? }?
+                }
                 .Ok((move batches, move rows))
             } catch {
                 e => {

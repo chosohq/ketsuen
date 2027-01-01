@@ -1,0 +1,67 @@
+namespace sha1dc
+
+pub fn consecutive_blocks() -> bool { true }
+
+@inline(never)
+priv fn checked_group(mut state: [u32; 5], data: [u8], w: [simd<u32, 8>; 80], initial: simd<u32, 8>) -> bool {
+    let start = 0u64
+    for lane in 0..8 {
+        let candidate = std.simd.u32x8.lane(initial, lane)
+        if candidate == 0 { continue }
+        let words = [0u32; 80]
+        for i in 35..65 { words[i] = std.simd.u32x8.lane(w[i], lane) }
+        let mask = dc_remaining(words, candidate)
+        if mask == 0 { continue }
+        for i in 0..35 { words[i] = std.simd.u32x8.lane(w[i], lane) }
+        for i in 65..80 { words[i] = std.simd.u32x8.lane(w[i], lane) }
+        let at = lane * 64
+        if start < at && !std.crypto.try_sha1_blocks(mut state, data[start..at]) {
+            return dc_scalar(mut state, data[start..])
+        }
+        let before = state
+        if !std.crypto.try_sha1_blocks(mut state, data[at..at + 64]) {
+            return dc_scalar(mut state, data[at..])
+        }
+        if dc_reject(before, state, words, mask) { return false }
+        start = at + 64
+    }
+    start == data.len || std.crypto.try_sha1_blocks(mut state, data[start..]) || dc_scalar(mut state, data[start..])
+}
+
+@inline(never)
+priv fn dc_blocks(mut state: [u32; 5], data: [u8]) -> bool {
+    let w = [dc_splat(0); 80]
+    let pos = 0u64
+    while pos + 512 <= data.len {
+        let blocks = data[pos..pos + 512]
+        for i in 0..16 {
+            let k = i * 4
+            w[i] = std.simd.u32x8.from_array([
+                std.bytes.load_u32_be(blocks, k),
+                std.bytes.load_u32_be(blocks, k + 64),
+                std.bytes.load_u32_be(blocks, k + 128),
+                std.bytes.load_u32_be(blocks, k + 192),
+                std.bytes.load_u32_be(blocks, k + 256),
+                std.bytes.load_u32_be(blocks, k + 320),
+                std.bytes.load_u32_be(blocks, k + 384),
+                std.bytes.load_u32_be(blocks, k + 448),
+            ])
+        }
+        dc_expand_wide(mut w, 16)
+        dc_expand_wide(mut w, 24)
+        dc_expand_wide(mut w, 32)
+        dc_expand_wide(mut w, 40)
+        dc_expand_wide(mut w, 48)
+        dc_expand_wide(mut w, 56)
+        dc_expand_wide(mut w, 64)
+        dc_expand_wide(mut w, 72)
+        let mask = dc_masks(w)
+        if std.simd.boolx8.any(mask != dc_splat(0)) {
+            if !checked_group(mut state, blocks, w, mask) { return false }
+        } else if !std.crypto.try_sha1_blocks(mut state, blocks) {
+            return dc_scalar(mut state, data[pos..])
+        }
+        pos += 512
+    }
+    pos == data.len || dc_scalar(mut state, data[pos..])
+}

@@ -128,6 +128,10 @@ priv fn stream_fixture(repo: Fixture)
         }
     }
     if std.os.target() is .MacOs {
+        if std.sys.Env.var("KETSUEN_TEST_APPLE") == .Some("1") {
+            let sha1 = git(repo, src, ["rev-parse", "--show-object-format"])?.trim() == "sha1"
+            require(added.stderr.contains("consecutive SHA-1=true") == sha1, added.stderr)?
+        }
         require(added.stderr.contains("\"tracked\":274,"), "incomplete directory checkout: ${added.stderr}")?
     } else {
         require(added.stderr.contains("\"tracked\":272,"), "incomplete Linux checkout: ${added.stderr}")?

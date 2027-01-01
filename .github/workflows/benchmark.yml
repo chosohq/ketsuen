@@ -7,6 +7,8 @@ on:
       - .github/workflows/benchmark.yml
       - tools/pulumi.blood
       - scripts/build
+      - scripts/build-apple
+      - apple/**.blood
       - pkg/**.blood
       - linux/**.blood
       - streams.blood
@@ -47,6 +49,8 @@ jobs:
         run: |
           blood pkg fetch
           bash scripts/build
+          blood --frozen build --release -o "$RUNNER_TEMP/bin/git-ketsuen-start"
+          otool -tv git-ketsuen | grep -Ec 'sha1(c|p|m|su[01])\.'
           cd "$RUNNER_TEMP"
           sysctl -n machdep.cpu.brand_string hw.ncpu
           sw_vers
