@@ -41,13 +41,13 @@ priv fn release(root: str, dest: str, locked: bool)
     }
 }
 
-priv fn checkout(locked: bool, quiet: bool, root: str, target: Checkout, clone: bool, mut report: Report) -> u8
+priv fn checkout(locked: bool, quiet: bool, current: Checkout, target: Checkout, clone: bool, mut report: Report) -> u8
     needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, Native, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let dest = target.root
-    defer release(root, dest, locked)
+    defer release(current.root, dest, locked)
     if clone {
-        let result = seed(root, target, mut report) catch {
+        let result = seed(current, target, mut report) catch {
             std.sys.IoError { path, kind } => {
                 std.sys.Stdio.eprintln("ketsuen: falling back to Git checkout: $path: ${kind.message()}")
                 .None
@@ -112,8 +112,7 @@ priv fn add(move plan: Add, stats: bool) -> u8
         },
     }
     let include = is_file(at(current.root, ".worktreeinclude"))
-    let clone = can_clone(current.root, plan.path) ?? false
-    let supported_git = supported(line("", ["version"])?)
+    let (clone, supported_git) = all { can_clone(current.root, plan.path) ?? false, supported(line("", ["version"])?) }
     if !managed(clone, include, supported_git, false) {
         let workers = if supported_git { fallback_workers(current) } else { 0u64 }
         if stats { print_stats(.{ workers }) }
@@ -128,7 +127,7 @@ priv fn add(move plan: Add, stats: bool) -> u8
     }
     let dest = target.root
     let report = Report {}
-    let rc = checkout(plan.lock, plan.quiet, current.root, target, clone, mut report)?
+    let rc = checkout(plan.lock, plan.quiet, current, target, clone, mut report)?
     if rc != 0 {
         std.sys.Stdio.eprintln("ketsuen: checkout failed; inspect the incomplete worktree at $dest")
         return rc

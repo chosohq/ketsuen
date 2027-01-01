@@ -102,6 +102,55 @@ priv fn siblings(repo: Fixture)
     let _ = cli(repo, ["remove", "../checked"])?
 }
 
+priv fn stream_fixture(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dest = "${repo.base}/streams"
+    let sizes = [0u64, 1, 55, 57, 63, 64, 65, 65537, 131060, 131071, 131072, 131073, 350000]
+    let data = std.text.repeat("abcdefghijklmn\n", 24000)
+    std.sys.Fs.create_dir("$src/files")?
+    std.sys.Fs.write_atomic("$src/.gitattributes", "*.md text eol=lf\n")?
+    for i in 0..272 {
+        let n = if i < 52 { sizes[i % sizes.len()] } else { i }
+        std.sys.Fs.write_atomic("$src/files/$i.md", "$i ${data[..n]}")?
+    }
+    std.sys.Fs.write_atomic("$src/files/empty", "")?
+    commit(repo, "uneven streams")?
+    let original = std.sys.Fs.read("$src/.git/index")?
+    let added = cli(repo, ["add", "--detach", "../streams", "HEAD"])?
+    require(added.stderr.contains("\"stat_cache\":true") && !added.stderr.contains("falling back"), added.stderr)?
+    if std.os.target() is .MacOs {
+        require(added.stderr.contains("\"tracked\":274,"), "incomplete directory checkout: ${added.stderr}")?
+    } else {
+        require(added.stderr.contains("\"tracked\":272,"), "incomplete Linux checkout: ${added.stderr}")?
+    }
+    require(git(repo, dest, ["rev-parse", "ORIG_HEAD"])? == git(repo, src, ["rev-parse", "HEAD"])?, "missing ORIG_HEAD")?
+    require(git(repo, dest, ["status", "--porcelain"])?.is_empty(), "dirty streamed checkout")?
+    require(git(repo, dest, ["write-tree"])? == git(repo, src, ["rev-parse", "HEAD^{tree}"])?, "wrong streamed index")?
+    for i in 0..272 {
+        require(std.sys.Fs.read("$dest/files/$i.md")? == std.sys.Fs.read("$src/files/$i.md")?, "wrong stream $i")?
+    }
+    overwrite("$dest/files/12.md", "zz")?
+    require(git(repo, dest, ["status", "--porcelain"])?.trim() == "M files/12.md", "streamed edit invisible")?
+    let _ = cli(repo, ["remove", "-f", "../streams"])?
+    overwrite("$src/files/12.md", "xx")?
+    overwrite("$src/files/25.md", "\r\n")?
+    let _ = cli(repo, ["add", "--detach", "../streams", "HEAD"])?
+    for i in [12u64, 25u64] {
+        require(std.sys.Fs.read_text("$dest/files/$i.md")? == "$i ${data[..350000]}", "invalid stream $i accepted")?
+    }
+    require(std.sys.Fs.read("$src/.git/index")? == original, "streaming updated the donor index")?
+    let _ = cli(repo, ["remove", "../streams"])?
+    if std.os.target() is .MacOs {
+        let _ = git(repo, src, ["add", "files/12.md"])?
+        let staged = std.sys.Fs.read("$src/.git/index")?
+        let _ = cli(repo, ["add", "--detach", "../streams", "HEAD"])?
+        require(std.sys.Fs.read_text("$dest/files/12.md")? == "12 ${data[..350000]}", "provisional index edit leaked")?
+        require(std.sys.Fs.read("$src/.git/index")? == staged, "donor index changed after plan mismatch")?
+        let _ = cli(repo, ["remove", "../streams"])?
+    }
+}
+
 priv fn exercise(repo: Fixture, require_clone: bool)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let src = repo.source
@@ -335,6 +384,13 @@ priv fn check() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         initialize(repo, format)?
         exercise(repo, args.contains("--require-clone"))?
         hooks(repo)?
+        if args.contains("--require-clone") && !(std.os.target() is .Windows) {
+            let dir = std.r#test.TempDir.new_in(root, "streams")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let batch = Fixture { cli: std.sys.Fs.resolve(binary)?, base: dir.path(), source: dir.join("source")? }
+            initialize(batch, format)?
+            stream_fixture(batch)?
+        }
         if std.os.target() is .MacOs && args.contains("--require-clone") {
             let dir = std.r#test.TempDir.new_in(root, "siblings")?
             defer std.r#test.TempDir.close_quiet(move dir)

@@ -38,3 +38,53 @@ test "checked SHA-1 refuses Git's SHAttered and SHA-mbles samples at every input
         }
     }
 }
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn check_wide(parts: [[u8]; 8]) -> bool {
+    let states = fresh_streams()
+    dc_wide(mut states, parts)
+}
+
+test "each independent stream agrees across vector, scalar and padding boundaries" {
+    let data = [0u8; 4096]
+    let word = 117u32
+    for i in 0..data.len() {
+        word = word.wrapping_mul(1664525).wrapping_add(1013904223)
+        data[i] = (word >> 24).to_u8()
+    }
+    let parts: [[u8]; 8] = [""; 8]
+    for n in 0..128 {
+        let states = fresh_streams()
+        for i in 0..8 {
+            let start = i * 173
+            dc_update(mut states[i], data[start..start + 64 * i])
+            parts[i] = data[start + 64 * i..start + 64 * i + 1024]
+        }
+        assert dc_wide(mut states, parts)
+        for i in 0..8 {
+            let start = i * 173
+            let tail = start + 64 * i + 1024
+            dc_update(mut states[i], data[tail..tail + n])
+            let state = std.mem.replace(mut states[i], CheckedSha1 {})
+            assert dc_finish(move state) == .Some(std.crypto.sha1(data[start..tail + n]))
+        }
+    }
+    assert check_wide(parts)
+    parts[7] = data[..63]
+    assert !check_wide(parts)
+}
+
+test "the checked parallel path refuses published Git samples in every lane" {
+    provide { std.sys.SystemFs } {
+        for name in ["shattered-prefix", "sha-mbles-1"] {
+            let sample = std.sys.Fs.read("testdata/$name.bin")?
+            let clean = [0u8; 640]
+            for lane in 0..8 {
+                let parts: [[u8]; 8] = [clean[..sample.len()]; 8]
+                assert check_wide(parts)
+                parts[lane] = sample.view_of()
+                assert !check_wide(parts)
+            }
+        }
+    }
+}

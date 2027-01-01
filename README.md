@@ -60,6 +60,11 @@ Extract the archive (including the `.tar.gz` on Unix) and put `git-ketsuen`
 or `git-ketsuen.exe` on `PATH`. Check `git ketsuen --version` from a terminal.
 Git discovers the executable by its `git-` prefix. No Blood runtime is needed.
 
+On Linux x64 use `ketsuen-linux-x86_64-v3` for an x86-64-v3 CPU (including
+AVX2). The `ketsuen-linux-x86_64` artifact keeps the generic CPU baseline.
+Both use the same checks. Blood's default x64 source build targets v3;
+set `BLOOD_CPU=generic` for older machines.
+
 To build from source, install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
 and its native build prerequisites. Git 2.36 or newer is recommended.
 The executable, tests and benchmark driver are written in Blood. Only
@@ -172,12 +177,17 @@ checkout. Standalone `include` returns a failure status on errors.
    matching ordinary entries by path, mode, stage and object ID. Skip
    sparse checkouts, incompatible settings and transformed paths. On Unix,
    `eol=lf` paths without other transformations also qualify if no chunk
-   contains a carriage return.
+   contains a carriage return. For large same-commit APFS checkouts,
+   Ketsuen can start staging from the source listing while Git reads
+   the target. If the entries or LF paths differ, it discards that stage.
 3. Clone candidates into a private tree. On APFS, try a directory at a
    time when its entire inventory matches. Check the clone again for
    extra entries, special files and links. Bounded Blood workers hash the
    **cloned bytes** as Git blobs and check metadata before and after reading.
    Ketsuen uses a Blood SHA-1 collision detector and Blood's standard SHA-256.
+   On Linux and macOS, one worker can check eight SHA-1 streams together.
+   On macOS, workers begin checking completed directories without waiting
+   for the last directory clone.
    Repeated plain blobs of the same mode can reuse one verified sample
    by reflinking it to distinct inodes. Git writes rejected files. Linux
    leaves root files smaller than 4 KiB to Git: individually reflinking
@@ -185,7 +195,10 @@ checkout. Standalone `include` returns a failure status on errors.
 4. Publish verified top-level entries with no-replace renames on Unix.
    Supply a private v2 stat cache as input to `git reset --hard` **in the
    newly created worktree only**. Git fills missing entries and writes the
-   complete index. Check the staged tree against `HEAD` and install only
+   complete index. On APFS, when every entry is verified and matches
+   Git's full v2 index, `git reset --mixed --no-refresh` can instead reuse
+   Git's tree cache without a second walk of the files. Check the staged
+   tree against `HEAD` and install only
    the Git-written result under `index.lock` if the original destination
    index hasn't changed. Windows and cache misses use Git's ordinary
    refresh and reset instead.

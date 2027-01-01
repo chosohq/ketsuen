@@ -1,4 +1,5 @@
-Ketsuen's SHA-1 collision detector (sha1dc.blood and sha1dc_checks.blood)
+Ketsuen's SHA-1 collision detector (sha1dc.blood, sha1dc_checks.blood,
+sha1dc_wide.blood and sha1dc_masks.blood)
 uses a Blood adaptation of the defensive SHA1DC implementation and its
 published check tables by Marc Stevens and Dan Shumow, as distributed in
 https://github.com/git-for-windows/git/tree/730154c22e58a84361cf27e1c3a7fdfaee756f69/sha1dc

@@ -17,11 +17,14 @@ priv enum Rule {
     Run,
     ArmWorkers,
     CheckedBlob,
+    VectorBlocks,
+    TargetPlan,
+    IndexMatch,
 }
 
-priv const RULES: [Rule; 15] = [
+priv const RULES: [Rule; 18] = [
     .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
-    .Workers, .Run, .ArmWorkers, .CheckedBlob,
+    .Workers, .Run, .ArmWorkers, .CheckedBlob, .VectorBlocks, .TargetPlan, .IndexMatch,
 ]
 
 priv fn Rule.id(rule: Rule) -> str {
@@ -41,6 +44,9 @@ priv fn Rule.id(rule: Rule) -> str {
         .Run => "K13",
         .ArmWorkers => "K14",
         .CheckedBlob => "K15",
+        .VectorBlocks => "K16",
+        .TargetPlan => "K17",
+        .IndexMatch => "K18",
     }
 }
 
@@ -61,6 +67,9 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .Run => 18,
         .ArmWorkers => 20,
         .CheckedBlob => 4,
+        .VectorBlocks => 32,
+        .TargetPlan => 4,
+        .IndexMatch => 20,
     }
 }
 
@@ -81,6 +90,9 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .Run => n < 16,
         .ArmWorkers => n == 14 || n == 15 || n == 18 || n == 19,
         .CheckedBlob => n == 3,
+        .VectorBlocks => n == 0,
+        .TargetPlan => n == 3,
+        .IndexMatch => n == 0 || n == 1,
     }
 }
 
@@ -150,7 +162,59 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
             if n & 1 == 0 { actual[19] = 1 }
             matches_checked(if n & 2 != 0 { .Some(actual) } else { .None }, expected)
         },
+        .VectorBlocks => {
+            let length = if n & 1 == 0 { 64u64 } else { (1u64 << 61) - 64 }
+            let size = if n & 2 == 0 { 64u64 } else { 63u64 }
+            full_blocks(length + (n >> 2 & 1), size + (n >> 3 & 1), size, n & 16 != 0)
+        },
+        .TargetPlan => {
+            let input = Inventory { source: "", entries: "entry\0", text: "name\0" }
+            matching_plan(input, if n & 1 != 0 { "entry\0" } else { "other\0" },
+                if n & 2 != 0 { "name\0" } else { "" })
+        },
+        .IndexMatch => index_case(n / 2, if n % 2 == 0 { 20 } else { 32 }),
     }
+}
+
+priv fn index_case(change: u64, width: u64) -> bool {
+    let hints = std.bytes.Bytes.new()
+    hints.push_str("DIRC")
+    hints.push_u32_be(2)
+    hints.push_u32_be(1)
+    hints.push_bytes([0u8; 24])
+    hints.push_u32_be(33188)
+    hints.push_bytes([0u8; 12])
+    hints.push_bytes([1u8; 32][..width])
+    hints.push_u16_be(1)
+    hints.push_str("x\0")
+    if width == 32 { hints.push_bytes([0u8; 4]) }
+    let index = std.bytes.Bytes.new()
+    index.push_bytes(hints.view_of())
+    index.put_u32_be(12, 123)
+    index.push_str("TREE")
+    index.push_u32_be(5 + width.to_u32())
+    index.push_str("\01 0\n")
+    index.push_bytes([2u8; 32][..width])
+    match change {
+        1 => index.put_u32_be(4, 4),
+        2 => index.put_u32_be(8, 2),
+        3 => index.put_u32_be(36, 33261),
+        4 => index.put_u32_be(52, 0),
+        5 => index.put_u16_be(52 + width, 0x8001),
+        6 => index.put_u16_be(54 + width, 0x7900),
+        7 => index.put_u32_be(hints.len(), 0),
+        8 => index.put_u32_be(hints.len() + 4, 0),
+        _ => {},
+    }
+    if width == 20 {
+        let checksum = std.crypto.sha1(index.view_of())
+        index.push_bytes(checksum)
+    } else {
+        let checksum = std.crypto.sha256(index.view_of())
+        index.push_bytes(checksum)
+    }
+    if change == 9 { index.put_u32_be(12, 999) }
+    matches_index(index.view_of(), hints.view_of(), width)
 }
 
 @derive(Copy, std.Eq, std.Hash)
@@ -218,7 +282,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 15
+        assert proved == 18
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }

@@ -34,8 +34,11 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K13 | [Verification runs](../blob.blood) | Each of 16 tickets for 123 files across three lanes, plus two exhausted tickets | 19 | 18 |
 | K14 | [ARM64 checkout width](../add.blood) | Base widths 0, 2, 3, 4 and 8 with 0, 4,095, 4,096 and 14,811 index entries | 21 | 20 |
 | K15 | [Checked SHA-1 admission](../blob.blood) | A rejected or available digest crossed with a matching or differing final byte | 5 | 4 |
+| K16 | [Parallel block admission](../sha1dc_wide.blood) | All combinations of message length headroom, aligned chunk and state, equal lane size and prior rejection | 33 | 32 |
+| K17 | [Provisional APFS plan](../seed.blood) | Equal and different Git entry lists crossed with equal and different LF lists | 5 | 4 |
+| K18 | [Complete index](../stat_cache.blood) | Two object formats × a matching v2 entry or a changed version, count, mode, ID, flags, path, extension ID, length or checksum | 21 | 20 |
 
-The fifteen graphs cover **223 states and 208 edges**. They prove the stated
+The eighteen graphs cover **282 states and 264 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -51,6 +54,12 @@ and 1–12 lanes. This tests the mapping, not thread interleavings.
 K14 uses the source index entry count only as a scheduling hint; an explicit
 worker setting or a failed config lookup leaves the override disabled.
 K15 proves the acceptance decision, not the cryptography.
+K16 applies separately to each lane. K17 gates publication, not the
+start of speculative cloning. K18 exercises the comparison with a small
+index, varying only the named fields. Stat differences are expected.
+The only extension retained is Git's own `TREE` from `read-tree`.
+Long names using the extended length sentinel, other versions, extra
+extensions or an omitted checksum fall back to a hard reset.
 
 ## Blob verification
 
@@ -67,6 +76,15 @@ object ID. Ordinary SHA-1 blobs retain Git's 20-byte IDs. SHA-256 uses
 `std.crypto.Sha256` directly, with 32-byte IDs. Both include Git's
 `blob <size>` and NUL header. Index trailers are checksums of local
 metadata, not blob admission decisions.
+
+The [eight-stream path](../streams.blood) uses a separate state, length and
+buffer per descriptor. [Parallel checks](../sha1dc_masks.blood) use the same
+published conditions, followed by the scalar confirmation for each flagged
+lane. A failed group advances no state: each stream is checked individually
+instead. Unequal tails, final padding and incomplete groups use the scalar
+detector. Native tests put both Git fixtures in each lane, vary lengths and
+compare independent streams with standard SHA-1. The block operation has
+a zero-allocation and zero-buffer-copy budget.
 
 [Detector tests](../sha1dc_tests.blood) cover every two-part split for
 messages 0–260 bytes long, a million-byte stream and both
@@ -112,6 +130,10 @@ kinds returned by the open directory descriptor. A second APFS fixture
 checks 135 Unicode paths with repeated basenames across adjacent and
 nested directories. Exactly 132 must be verified in directory clones,
 and Git must restore the three same-size dirty entries.
+Clone-required runs also exercise 274 entries spanning empty files, uneven
+streams and buffers over 128 KiB. The checks compare contents and the index,
+verify `ORIG_HEAD`, edit the result in place and retry with dirty LF files.
+On macOS a staged donor change must not leak from a provisional plan.
 On both x86-64 and ARM64 Linux, CI runs the clone-required fixtures
 on loop-mounted XFS and Btrfs volumes and requires `filefrag` to report
 shared extents. To run that pass locally on an existing volume:

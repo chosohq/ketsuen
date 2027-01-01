@@ -52,16 +52,34 @@ priv struct Inventory {
     priv entries: str
 }
 
-priv fn target_listing(dest: str) -> (str, str)
+priv fn listing(dest: str) -> (str, str)
     needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    let _ = query(dest, ["read-tree", "HEAD"])?
     all {
         candidates(dest)?,
         query(dest, ["ls-files", "-z", "--", LF])?,
     }
 }
 
-priv fn plan_files(root: str, input: Inventory, temp: str) -> Vec<Seed> from { input }
+priv fn target_listing(dest: str) -> (str, str)
+    needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let _ = query(dest, ["read-tree", "HEAD"])?
+    listing(dest)?
+}
+
+priv fn matching_plan(input: Inventory, entries: str, text: str) -> bool {
+    input.entries == entries && input.text == text
+}
+
+priv fn confirm_target(dest: str, index: str, input: Inventory) -> Option<std.sys.Stat>
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let _ = query(dest, ["read-tree", "HEAD"])?
+    let original = std.sys.Fs.lstat(index)?
+    let (entries, text) = listing(dest)?
+    if !matching_plan(input, entries, text) { return .None }
+    .Some(original)
+}
+
+priv fn plan_files(root: str, input: Inventory, temp: str, provisional: bool) -> Vec<Seed> from { input }
     needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
     let entries = input.source.split_views("\0")
     let normalized = input.text.split_views("\0")
@@ -82,11 +100,12 @@ priv fn plan_files(root: str, input: Inventory, temp: str) -> Vec<Seed> from { i
             if item[tab + 1..] >= name { break }
             cursor += 1
         }
-        if cursor >= entries.len() || !can_seed(regular(header), entries[cursor] == row, safe_name(name))
+        let same = provisional || (cursor < entries.len() && entries[cursor] == row)
+        if !can_seed(regular(header), same, safe_name(name))
             || name.contains("\n") || name.contains("\r") || (split != 51 && split != 75) { continue }
         let parent: view str = name[0..(std.text.rfind(name, "/") ?? 0)]
         if !(std.os.target() is .MacOs) && parent != previous {
-            if !(parents(root, name, false) ?? false) || !parents(temp, name, true)? { continue }
+            if !(parents(root, name, false, previous) ?? false) || !parents(temp, name, true, previous)? { continue }
             previous = parent
         }
         let executable = header.starts_with("H 100755 ")
@@ -146,25 +165,52 @@ priv fn profile_step(mut last: u64, phase: str) needs { std.sys.Stdio } {
     last = now
 }
 
-priv fn seed(root: str, target: Checkout, mut report: Report) -> Option<(std.sys.Stat, std.bytes.Bytes)>
+priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<(std.sys.Stat, Hints)>
     needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, Native, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError } {
+    let root = current.root
     let dest = target.root
     let last = if std.sys.Env.var("KETSUEN_PROFILE") == .Some("1") { std.perf.now_ns() } else { 0u64 }
     let (source_ok, dest_ok) = all { compatible(root)?, compatible(dest)? }
     if !source_ok || !dest_ok { return .None }
-    let (source, (entries, text)) = all { candidates(root)?, target_listing(dest)? }
+    let parallel = std.os.target() is .MacOs && current.head == target.head && target.head.len() == 40
+        && index_entries(current.admin) >= 256 && std.tasks.Tasks.width() > 1
+    let input = if parallel {
+        let (entries, text) = listing(root)?
+        Inventory { source: "", entries, text }
+    } else {
+        let (source, (entries, text)) = all { candidates(root)?, target_listing(dest)? }
+        Inventory { source, entries, text }
+    }
     let index = at(target.admin, "index")
-    let original = std.sys.Fs.lstat(index)?
     let temp = scratch(dest)?
     defer clear_scratch(temp)
-    let input = Inventory { source, entries, text }
-    let files = plan_files(root, input, temp)?
+    let files = plan_files(root, input, temp, parallel)?
     if files.is_empty() { return .None }
     profile_step(mut last, "inventory")
-    if std.os.target() is .MacOs { batch_directories(root, temp, mut files)? }
-    profile_step(mut last, "directories")
-    let staged = stage_files(root, temp, files)
+    let (original, staged) = if std.os.target() is .MacOs && (parallel || (files.len() >= 8 && target.head.len() == 40)) {
+        let (before, (groups, rows)) = if parallel {
+            all {
+                confirm_target(dest, index, input)?,
+                stage_pipeline(root, temp, files)?,
+            }
+        } else {
+            (Option.Some(std.sys.Fs.lstat(index)?), stage_pipeline(root, temp, files)?)
+        }
+        let .Some(stat) = before else { return .None }
+        for batch in groups {
+            for i in batch.first..batch.end {
+                files[i].sample = i
+                files[i].batched = true
+            }
+        }
+        (stat, move rows)
+    } else {
+        let before = std.sys.Fs.lstat(index)?
+        if std.os.target() is .MacOs { batch_directories(root, temp, mut files)? }
+        profile_step(mut last, "directories")
+        (before, stage_files(root, temp, files))
+    }
     profile_step(mut last, "workers")
     if std.sys.Env.var("KETSUEN_VERIFY_GIT") == .Some("1") {
         verify_with_git(dest, temp, files, mut staged)?

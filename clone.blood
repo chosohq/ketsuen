@@ -62,7 +62,7 @@ priv fn clone_file(from: str, to: str, mode: u32, tracked: bool) -> bool
     let src = std.sys.Fs.open(from, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move src)
     let info = std.sys.Fs.stat_fd(src)?
-    if info.kind != .File || info.len == 0 { return false }
+    if info.kind != .File || (info.len == 0 && !(tracked && std.os.target() is .MacOs)) { return false }
     if std.os.target() is .MacOs {
         let raw = src.fstat() ?? return false
         if (info.mode.to_u32() & 3584) != 0 || (tracked && !plain_metadata(src.borrow().raw_fd(), raw)) {
@@ -127,7 +127,7 @@ priv fn probe(dir: str) -> bool
     let bytes = std.text.repeat("K", 65536)
     let from = std.path.join(temp, "source")
     let to = std.path.join(temp, "copy")
-    std.sys.write_text(from, bytes)?
+    std.sys.Fs.write_atomic(from, bytes)?
     if !clone_file(from, to, 384, false)? { return false }
     let dst = std.sys.Fs.open(to, .ReadWriteNoFollow)?
     defer std.sys.Fs.close_quiet(move dst)

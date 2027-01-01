@@ -51,12 +51,11 @@ priv fn check_blob(fd: std.os.Fd, file: Seed, size: u64, mut buffer: std.bytes.B
     matches_checked(dc_finish(move state), oid[..20])
 }
 
-priv fn verify_fd(fd: std.os.Fd, path: [u8], file: Seed, mut buffer: std.bytes.Bytes,
-    parent: Option<std.os.BorrowedDirFd> = .None) -> Option<std.sys.CStat> from {}
+priv fn inspect_clone(fd: std.os.Fd, file: Seed) -> Option<std.sys.Stat> from {}
     needs { Native, std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
     let raw = fd.fstat()?
     let info = std.sys.stat_meta(raw)
-    if info.kind != .File || info.nlink != 1 || info.len == 0 { return .None }
+    if info.kind != .File || info.nlink != 1 { return .None }
     if file.batched {
         if (info.mode & 3584) != 0 || !plain_metadata(fd.borrow().raw_fd(), raw) { return .None }
         if (info.mode.to_u32() & 511) != file.mode {
@@ -65,6 +64,13 @@ priv fn verify_fd(fd: std.os.Fd, path: [u8], file: Seed, mut buffer: std.bytes.B
             if (info.mode.to_u32() & 4095) != file.mode { return .None }
         }
     }
+    .Some(info)
+}
+
+priv fn verify_fd(fd: std.os.Fd, path: [u8], file: Seed, mut buffer: std.bytes.Bytes,
+    parent: Option<std.os.BorrowedDirFd> = .None) -> Option<std.sys.CStat> from {}
+    needs { Native, std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    let .Some(info) = inspect_clone(fd, file)? else { return .None }
     if !check_blob(fd, file, info.len, mut buffer)? { return .None }
     let after = if parent is .Some(dir) {
         dir.fstatat_bytes(path, std.os.AT_SYMLINK_NOFOLLOW)?
@@ -75,23 +81,36 @@ priv fn verify_fd(fd: std.os.Fd, path: [u8], file: Seed, mut buffer: std.bytes.B
     .Some(after)
 }
 
-priv fn stage_one(root: str, temp: str, file: Seed, mut buffer: std.bytes.Bytes)
-    -> Option<std.sys.CStat> needs { Native, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
-    let to = at(temp, file.name)
+priv fn open_clone(root: str, to: str, file: Seed)
+    -> Option<std.os.Fd> needs { Native, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
     if std.os.target() is .Linux {
         let src = std.os.open(at(root, file.name), std.os.O_NONBLOCK | std.os.o_nofollow(), 0) ?? return .None
         defer std.os.close_quiet(move src)
         let info = std.sys.stat_meta(src.fstat() ?? return .None)
         if info.kind != .File || !worth_cloning(info.len, file.name.contains("/")) { return .None }
         let fd = std.os.open(to, std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL, file.mode) ?? return .None
-        defer std.os.close_quiet(move fd)
-        if !clone_blocks(src, fd, info.len)? { return .None }
-        std.sys.Fs.set_times_fd(fd, .Omit, .At { value: info.modified })?
-        return verify_fd(fd, to, file, mut buffer) ?? .None
+        if !(clone_blocks(src, fd, info.len) ?? false) {
+            std.os.close_quiet(move fd)
+            return .None
+        }
+        std.sys.Fs.set_times_fd(fd, .Omit, .At { value: info.modified }) catch {
+            e => {
+                std.os.close_quiet(move fd)
+                fail e
+            },
+        }
+        return .Some(move fd)
     }
     if !file.batched && !clone_file(at(root, file.name), to, file.mode, true)? { return .None }
+    if std.os.target() is .Windows { return .Some(std.sys.Fs.open(to, .ReadNonBlockNoFollow)?) }
+    .Some(std.os.open(to, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? return .None)
+}
+
+priv fn stage_one(root: str, temp: str, file: Seed, mut buffer: std.bytes.Bytes)
+    -> Option<std.sys.CStat> needs { Native, std.os.Libc, std.sys.Fs } fails { std.sys.IoError } {
+    let to = at(temp, file.name)
+    let .Some(fd) = open_clone(root, to, file)? else { return .None }
     if std.os.target() is .Windows {
-        let fd = std.sys.Fs.open(to, .ReadNonBlockNoFollow)?
         defer std.sys.Fs.close_quiet(move fd)
         let before = std.sys.Fs.stat_fd(fd)?
         if before.kind != .File || before.nlink != 1 || before.len == 0 || before.file_id().is_none() { return .None }
@@ -100,7 +119,6 @@ priv fn stage_one(root: str, temp: str, file: Seed, mut buffer: std.bytes.Bytes)
         if std.sys.stat_meta(after) != before { return .None }
         return .Some(after)
     }
-    let fd = std.os.open(to, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? return .None
     defer std.os.close_quiet(move fd)
     verify_fd(fd, to, file, mut buffer) ?? .None
 }
@@ -149,7 +167,15 @@ priv fn stage_files(root: str, temp: str, files: Vec<Seed>) -> Vec<Option<std.sy
     let width = if overlap { std.num.min(12u64, 3 * cores) } else { std.num.min(cores, files.len()) }
     let lanes = if overlap { width } else { 1u64 }
     let cursor = std.sync.Atomic.new(0u64)
+    let wide = std.os.target() is .Linux && files.len() >= 8 && files[0].oid.len() == 40
     let results = std.tasks.for_n_bounded(width, 12) { _ =>
+        if wide {
+            return stage_streams(root, temp, files) { =>
+                let .Some((first, limit)) = verification_run(cursor.fetch_add(1, .Relaxed), files.len(), lanes)
+                    else { return .None }
+                .Some((first, limit, false))
+            }
+        }
         let buffer = std.bytes.Bytes.with_capacity(262144)
         let rows: Vec<(u64, std.sys.CStat)> = []
         while verification_run(cursor.fetch_add(1, .Relaxed), files.len(), lanes) is .Some((first, end)) {

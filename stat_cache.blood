@@ -33,8 +33,41 @@ priv fn add_hint(mut data: std.bytes.Bytes, file: Seed, raw: std.sys.CStat) -> b
     true
 }
 
+priv struct Hints {
+    priv data: std.bytes.Bytes
+    priv complete: bool
+}
+
+priv fn matches_index(index: [u8], hints: [u8], width: u64) -> bool {
+    if (width != 20 && width != 32) || index.len < hints.len + 8 + width || hints.len < 12
+        || !std.bytes.eq(index[..12], hints[..12]) { return false }
+    let start = 12u64
+    let flags = 40 + width
+    while start < hints.len {
+        if hints.len - start < flags + 2 { return false }
+        let size = std.bytes.load_u16_be(hints, start + flags).to_u64()
+        if size >= 4095 { return false }
+        let end = start + ((flags + 2 + size + 8) / 8) * 8
+        if end > hints.len || !std.bytes.eq(index[start + 24..start + 28], hints[start + 24..start + 28])
+            || !std.bytes.eq(index[start + 40..end], hints[start + 40..end]) { return false }
+        start = end
+    }
+    let trailer = index.len - width
+    if !std.bytes.eq(index[start..start + 4], "TREE")
+        || std.bytes.load_u32_be(index, start + 4).to_u64() != trailer - start - 8 { return false }
+    if width == 20 { return std.bytes.eq(std.crypto.sha1(index[..trailer]), index[trailer..]) }
+    std.bytes.eq(std.crypto.sha256(index[..trailer]), index[trailer..])
+}
+
+priv fn preserve_tree(index: str, mut data: std.bytes.Bytes, width: u64) -> bool needs { std.sys.Fs } {
+    let original = std.sys.Fs.read_regular_bounded_nofollow(index, 268435456) ?? return false
+    if !matches_index(original.view_of(), data.view_of(), width) { return false }
+    data.push_bytes(original.view_of()[data.len()..original.len() - width])
+    true
+}
+
 priv fn hint_file(target: Checkout, files: Vec<Seed>, staged: Vec<Option<std.sys.CStat>>)
-    -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    -> Option<Hints> needs { std.os.Libc, std.sys.Fs } {
     let data = std.bytes.Bytes.with_capacity(12 + files.len() * 128)
     data.push_str("DIRC")
     data.push_u32_be(2)
@@ -52,6 +85,8 @@ priv fn hint_file(target: Checkout, files: Vec<Seed>, staged: Vec<Option<std.sys
         count += 1
     }
     data.put_u32_be(8, count)
+    let complete = std.os.target() is .MacOs && count.to_u64() == files.len()
+        && preserve_tree(at(target.admin, "index"), mut data, target.head.len() / 2)
     if target.head.len() == 40 {
         let digest = std.crypto.sha1(data.view_of())
         data.push_bytes(digest)
@@ -59,7 +94,7 @@ priv fn hint_file(target: Checkout, files: Vec<Seed>, staged: Vec<Option<std.sys
         let digest = std.crypto.sha256(data.view_of())
         data.push_bytes(digest)
     }
-    .Some(move data)
+    .Some(Hints { data: move data, complete })
 }
 
 priv fn with_index(root: str, path: str, args: Vec<str>) -> u8
@@ -83,14 +118,15 @@ priv fn owns_lock(fd: std.os.Fd, path: str) -> bool needs { std.sys.Fs } {
     held.file_id().is_some() && held.file_id() == entry.file_id()
 }
 
-priv fn finish_cached(target: Checkout, original: std.sys.Stat, data: std.bytes.Bytes, quiet: bool) -> u8
+priv fn finish_cached(target: Checkout, original: std.sys.Stat, cache: Hints, quiet: bool) -> u8
     needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio, std.os.Libc } fails { std.sys.IoError } {
     let temp = scratch(target.admin)?
     defer clear_scratch(temp)
     let output = at(temp, "index")
-    std.sys.Fs.write_atomic(output, data.view_of())?
+    std.sys.Fs.write_atomic(output, cache.data.view_of())?
     let hints = std.sys.Fs.lstat(output)?
-    let reset: Vec<str> = ["git", "-c", "core.splitIndex=false", "reset", "--hard", "--no-recurse-submodules"]
+    let reset: Vec<str> = ["git", "-c", "core.splitIndex=false", "reset", "--no-recurse-submodules"]
+    if cache.complete { reset.append_move(["--mixed", "--no-refresh"]) } else { reset.push("--hard") }
     if quiet { reset.push("--quiet") }
     let index = at(target.admin, "index")
     let lock = "$index.lock"
@@ -104,6 +140,7 @@ priv fn finish_cached(target: Checkout, original: std.sys.Stat, data: std.bytes.
     if code != 0 { return code }
     if hints.file_id() == std.sys.Fs.lstat(output)?.file_id()
         || with_index(target.root, output, ["git", "diff-index", "--quiet", "--cached", "HEAD", "--"])? != 0
+        || (cache.complete && line(target.root, ["rev-parse", "--verify", "HEAD"])? != target.head)
         || original != std.sys.Fs.lstat(index)? || !owns_lock(fd, lock) {
         fail std.sys.io(.Invalid, "could not verify Git checkout index: $index")
     }

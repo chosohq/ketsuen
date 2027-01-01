@@ -22,13 +22,16 @@ Three constraints informed the implementation:
   independent Git processes mutating a single index. Respect existing
   settings and Git's threshold for small trees.
 - [APFS supports directory clones](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/Features/Features.html).
-  For large checkouts, distribute runs of eight across the sorted list,
-  combining [Git's directory locality](https://git-scm.com/docs/parallel-checkout)
+  On the SHA-1 path, queue large directories first. After checking a
+  directory clone, distribute short runs across that directory instead of
+  waiting for all other directories. This combines
+  [Git's directory locality](https://git-scm.com/docs/parallel-checkout)
   with [Sap's observations about adjacent claims](https://github.com/rtzll/sap/blob/3e2caaa6bcfe19b073f14c4839f543693f7c35f7/docs/benchmark.md).
-  For three or more batched siblings, open one parent without following
-  links and use descriptor-relative opens and no-follow stats. Let Blood
-  schedule another run during blocking reads, with at most 12 workers
-  and one 256 KiB buffer per worker. After checking a private clone,
+  Bound concurrency by the descriptor limit and a maximum of 32 tasks;
+  each has up to eight 128 KiB buffers. A blocked read can lend its CPU
+  slot to another task. Linux uses up to 12 workers and skips repeated
+  parent checks only for directory components shared with the previous
+  validated parent. After checking a private clone,
   keep the worker's final no-follow stat for
   descendants. Renaming a parent does not rename its individual files.
   Refresh directly renamed root files, and let Git handle racy entries

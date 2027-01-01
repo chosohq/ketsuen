@@ -21,7 +21,7 @@ priv fn prepare(args: Vec<str>) -> u8
     let target = inspect(dest)?
     let clone = can_clone(source.root, dest) ?? false
     let report = Report {}
-    let code = checkout(false, true, source.root, target, clone, mut report)?
+    let code = checkout(false, true, source, target, clone, mut report)?
     if code != 0 { return code }
     let _ = query(dest, ["update-index", "--force-write-index"])?
     let marker = at(target.admin, "ketsuen-ready")
