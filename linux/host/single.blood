@@ -1,0 +1,8 @@
+namespace ketsuen
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    provide { Cpu, Native, std.os.Libc, std.tasks.PoolTasks } {
+        let target = provide { std.Unsafe } { detect() }
+        provide { AutoVerifier(target) } { run_cli() }
+    }
+}

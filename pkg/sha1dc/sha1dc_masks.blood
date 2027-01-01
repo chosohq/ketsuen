@@ -1,4 +1,4 @@
-namespace ketsuen
+namespace sha1dc
 
 @inline(always)
 priv fn dc_splat(x: u32) -> simd<u32, 8> { std.simd.u32x8.splat(x) }

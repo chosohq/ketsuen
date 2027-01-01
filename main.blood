@@ -45,7 +45,7 @@ priv fn include_command(args: Vec<str>, stats: bool) -> u8
 }
 
 priv fn dispatch() -> u8
-    needs { Native, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    needs { Verifier, Native, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let command = std.sys.Env.arg(0) ?? "--help"
     if command == "-h" || command == "--help" {
@@ -83,13 +83,12 @@ priv fn dispatch() -> u8
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
-    provide { Native, std.os.Libc, std.tasks.PoolTasks } {
-        dispatch() catch {
-            std.sys.IoError { path, kind } => {
-                std.sys.Stdio.eprintln("ketsuen: $path: ${kind.message()}")
-                1
-            },
-        }
+priv fn run_cli() -> u8
+    needs { Verifier, Native, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    dispatch() catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("ketsuen: $path: ${kind.message()}")
+            1
+        },
     }
 }

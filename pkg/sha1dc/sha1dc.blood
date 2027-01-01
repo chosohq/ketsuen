@@ -1,11 +1,15 @@
-namespace ketsuen
+namespace sha1dc
 
-priv struct CheckedSha1 {
+pub struct CheckedSha1 {
     priv state: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0]
     priv tail: [u8; 64] = [0u8; 64]
     priv length: u64 = 0
     priv rejected: bool = false
 }
+
+pub fn CheckedSha1.new() -> CheckedSha1 { CheckedSha1 {} }
+
+pub fn CheckedSha1.is_rejected(h: CheckedSha1) -> bool { h.rejected }
 
 @inline(always) @overflow(wrap)
 priv fn dc_round(i: u64, b: u32, c: u32, d: u32) -> u32 {
@@ -109,7 +113,7 @@ priv fn dc_blocks(mut state: [u32; 5], data: [u8]) -> bool {
     true
 }
 
-priv fn dc_update(mut h: CheckedSha1, bytes: [u8]) {
+pub fn dc_update(mut h: CheckedSha1, bytes: [u8]) {
     if h.rejected { return }
     if bytes.len >= (1u64 << 61) - h.length {
         h.rejected = true
@@ -134,7 +138,7 @@ priv fn dc_update(mut h: CheckedSha1, bytes: [u8]) {
     if end < bytes.len { let _ = std.slice.copy_bytes(mut h.tail, bytes[end..]) }
 }
 
-priv fn dc_finish(move h: CheckedSha1) -> Option<[u8; 20]> {
+pub fn dc_finish(move h: CheckedSha1) -> Option<[u8; 20]> {
     if h.rejected { return .None }
     let used = h.length % 64
     let size = if used < 56 { 64u64 } else { 128u64 }

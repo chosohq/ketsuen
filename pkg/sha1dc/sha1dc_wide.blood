@@ -1,4 +1,4 @@
-namespace ketsuen
+namespace sha1dc
 
 @inline(always) @overflow(wrap)
 priv fn dc_rounds(i: u64, b: simd<u32, 8>, c: simd<u32, 8>, d: simd<u32, 8>) -> simd<u32, 8> {
@@ -59,22 +59,42 @@ priv fn dc_expand_wide(mut w: [simd<u32, 8>; 80], start: u64) {
     }
 }
 
-priv fn fresh_streams() -> [CheckedSha1; 8] {
+pub fn fresh_streams() -> [CheckedSha1; 8] {
     [CheckedSha1 {}, CheckedSha1 {}, CheckedSha1 {}, CheckedSha1 {},
         CheckedSha1 {}, CheckedSha1 {}, CheckedSha1 {}, CheckedSha1 {}]
 }
 
-priv fn full_blocks(length: u64, available: u64, size: u64, rejected: bool) -> bool {
+pub fn full_blocks(length: u64, available: u64, size: u64, rejected: bool) -> bool {
     !rejected && length % 64 == 0 && size % 64 == 0 && available == size
         && length < (1u64 << 61) && size < (1u64 << 61) - length
 }
 
-@overflow(wrap)
-priv fn dc_wide(mut states: [CheckedSha1; 8], parts: [[u8]; 8]) -> bool {
+priv fn valid_group(states: [CheckedSha1; 8], parts: [[u8]; 8]) -> bool {
     let size = parts[0].len
     for lane in 0..8 {
         if !full_blocks(states[lane].length, parts[lane].len, size, states[lane].rejected) { return false }
     }
+    true
+}
+
+pub fn accelerated(mut states: [CheckedSha1; 8], parts: [[u8]; 8], run: |mut [u32; 40]| -> bool) -> bool {
+    if !valid_group(states, parts) { return false }
+    let words = [0u32; 40]
+    for lane in 0..8 {
+        for i in 0..5 { words[5 * lane + i] = states[lane].state[i] }
+    }
+    if !run(mut words) { return false }
+    for lane in 0..8 {
+        for i in 0..5 { states[lane].state[i] = words[5 * lane + i] }
+        states[lane].length += parts[0].len
+    }
+    true
+}
+
+@overflow(wrap)
+pub fn dc_wide(mut states: [CheckedSha1; 8], parts: [[u8]; 8]) -> bool {
+    if !valid_group(states, parts) { return false }
+    let size = parts[0].len
     let zero = std.simd.u32x8.splat(0u32)
     let w = [zero; 80]
     let prev = [zero; 5]

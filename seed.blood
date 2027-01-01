@@ -166,14 +166,14 @@ priv fn profile_step(mut last: u64, phase: str) needs { std.sys.Stdio } {
 }
 
 priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<(std.sys.Stat, Hints)>
-    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, Native, std.os.Libc, std.tasks.Tasks }
+    needs { Verifier, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, Native, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let root = current.root
     let dest = target.root
     let last = if std.sys.Env.var("KETSUEN_PROFILE") == .Some("1") { std.perf.now_ns() } else { 0u64 }
     let (source_ok, dest_ok) = all { compatible(root)?, compatible(dest)? }
     if !source_ok || !dest_ok { return .None }
-    let parallel = std.os.target() is .MacOs && current.head == target.head && target.head.len() == 40
+    let parallel = !(std.os.target() is .Windows) && current.head == target.head && target.head.len() == 40
         && index_entries(current.admin) >= 256 && std.tasks.Tasks.width() > 1
     let input = if parallel {
         let (entries, text) = listing(root)?
@@ -188,7 +188,14 @@ priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<
     let files = plan_files(root, input, temp, parallel)?
     if files.is_empty() { return .None }
     profile_step(mut last, "inventory")
-    let (original, staged) = if std.os.target() is .MacOs && (parallel || (files.len() >= 8 && target.head.len() == 40)) {
+    if last != 0 && std.os.target() is .Linux && files.len() >= 8 && target.head.len() == 40 {
+        std.sys.Stdio.eprintln("ketsuen: v3 selected=${Verifier.selected_v3()}")
+    }
+    let (original, staged) = if parallel && std.os.target() is .Linux {
+        let (before, rows) = all { confirm_target(dest, index, input)?, stage_files(root, temp, files) }
+        let .Some(stat) = before else { return .None }
+        (stat, move rows)
+    } else if std.os.target() is .MacOs && (parallel || (files.len() >= 8 && target.head.len() == 40)) {
         let (before, (groups, rows)) = if parallel {
             all {
                 confirm_target(dest, index, input)?,

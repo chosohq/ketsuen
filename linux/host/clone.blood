@@ -1,0 +1,33 @@
+namespace ketsuen
+
+@repr(C)
+@derive(Copy)
+priv struct Features {
+    priv reported: [u32; 4]
+    priv enabled: [u32; 4]
+}
+
+priv shareable extern service Cpu {
+    fn leaf(index: u32) -> Option<std.ffi.Ptr<Features>> = "__x86_get_cpuid_feature_leaf"
+    fn fast(mut words: [u32], a: [u8], b: [u8], c: [u8], d: [u8],
+        e: [u8], f: [u8], g: [u8], h: [u8]) -> u32 = "ketsuen_check_v3"
+    fn trap() -> i32 = "kfast_last_trap_code"
+}
+
+priv fn detect() -> cpudispatch.Target needs { Cpu, std.Unsafe } {
+    cpudispatch.x86_64 { index =>
+        let .Some(leaf) = Cpu.leaf(index) else { return .None }
+        .Some(leaf.read().enabled)
+    }
+}
+
+priv layer AutoVerifier(target: cpudispatch.Target): Verifier needs { Cpu } {
+    fn selected_v3() -> bool { target == .X86_64_v3 }
+    fn blocks(mut states: [sha1dc.CheckedSha1; 8], parts: [[u8]; 8]) -> bool {
+        if target != .X86_64_v3 { return sha1dc.dc_wide(mut states, parts) }
+        sha1dc.accelerated(mut states, parts, |mut words: [u32; 40]| -> bool {
+            let code = Cpu.fast(mut words, parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6], parts[7])
+            completed(code, Cpu.trap())
+        })
+    }
+}

@@ -42,7 +42,7 @@ priv fn release(root: str, dest: str, locked: bool)
 }
 
 priv fn checkout(locked: bool, quiet: bool, current: Checkout, target: Checkout, clone: bool, mut report: Report) -> u8
-    needs { std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, Native, std.os.Libc, std.tasks.Tasks }
+    needs { Verifier, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, Native, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let dest = target.root
     defer release(current.root, dest, locked)
@@ -99,7 +99,7 @@ priv fn fallback_workers(current: Checkout) -> u64 needs { std.sys.Process, std.
 }
 
 priv fn add(move plan: Add, stats: bool) -> u8
-    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, Native, std.os.Libc, std.tasks.Tasks }
+    needs { Verifier, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio, Native, std.os.Libc, std.tasks.Tasks }
     fails { std.sys.IoError } {
     if redirected() { return passthrough()? }
     let current = inspect("") catch {

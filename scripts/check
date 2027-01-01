@@ -20,7 +20,7 @@ exe=git-ketsuen
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) exe=git-ketsuen.exe ;;
 esac
-blood --frozen build --release -o "$exe"
+bash scripts/build --check
 "./$exe" --version
 cd tools
 check_package

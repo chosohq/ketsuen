@@ -6,6 +6,11 @@ on:
     paths:
       - .github/workflows/benchmark.yml
       - tools/pulumi.blood
+      - scripts/build
+      - pkg/**.blood
+      - linux/**.blood
+      - streams.blood
+      - pipeline.blood
 
 permissions:
   contents: read
@@ -41,7 +46,7 @@ jobs:
       - name: Build the release and fetch the pinned tree
         run: |
           blood pkg fetch
-          blood --frozen build --release -o git-ketsuen
+          bash scripts/build
           cd "$RUNNER_TEMP"
           sysctl -n machdep.cpu.brand_string hw.ncpu
           sw_vers

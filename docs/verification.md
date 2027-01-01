@@ -34,11 +34,14 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K13 | [Verification runs](../blob.blood) | Each of 16 tickets for 123 files across three lanes, plus two exhausted tickets | 19 | 18 |
 | K14 | [ARM64 checkout width](../add.blood) | Base widths 0, 2, 3, 4 and 8 with 0, 4,095, 4,096 and 14,811 index entries | 21 | 20 |
 | K15 | [Checked SHA-1 admission](../blob.blood) | A rejected or available digest crossed with a matching or differing final byte | 5 | 4 |
-| K16 | [Parallel block admission](../sha1dc_wide.blood) | All combinations of message length headroom, aligned chunk and state, equal lane size and prior rejection | 33 | 32 |
-| K17 | [Provisional APFS plan](../seed.blood) | Equal and different Git entry lists crossed with equal and different LF lists | 5 | 4 |
+| K16 | [Parallel block admission](../pkg/sha1dc/sha1dc_wide.blood) | All combinations of message length headroom, aligned chunk and state, equal lane size and prior rejection | 33 | 32 |
+| K17 | [Provisional Unix plan](../seed.blood) | Equal and different Git entry lists crossed with equal and different LF lists | 5 | 4 |
 | K18 | [Complete index](../stat_cache.blood) | Two object formats × a matching v2 entry or a changed version, count, mode, ID, flags, path, extension ID, length or checksum | 21 | 20 |
+| K19 | [CPU target](../pkg/cpudispatch/x86.blood) | All bits enabled, then each of the 17 required x86 features missing individually | 19 | 18 |
+| K20 | [Native return](../streams.blood) | Return codes 0, 1 and 2 crossed with trap codes 0, 1 and −1 | 10 | 9 |
+| K21 | [Multiple stream workers](../streams.blood) | Linux or APFS, one or three CPUs, 15 or 16 files, descriptor limit 23 or 24 | 17 | 16 |
 
-The eighteen graphs cover **282 states and 264 edges**. They prove the stated
+The 21 graphs cover **328 states and 307 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -61,11 +64,31 @@ The only extension retained is Git's own `TREE` from `read-tree`.
 Long names using the extended length sentinel, other versions, extra
 extensions or an omitted checksum fall back to a hard reset.
 
+## Runtime dispatch
+
+The [build](../scripts/build) compiles the same verifier sources as
+generic Blood and an x86-64-v3 static library. Only the generic executable
+reads glibc's enabled feature words. A missing leaf or required feature
+keeps the generic path. The optimized call receives eight borrowed byte
+slices and temporary chaining words, never the live states. Only code 1
+and a zero trap code commit the group. A refusal leaves all lengths and
+states unchanged for individual rechecking.
+
+K19 models single omissions. The package tests also clear every bit of
+each register independently, use the minimum accepted mask, and omit each
+leaf. K20 checks the return contract, not the implementation of the ABI.
+K21 checks when a second worker is possible; tests check the exact caps.
+On glibc x64, `bash scripts/check` includes the [linked tests](../linux/host/dispatch_tests.blood)
+with normal selection and with AVX2 disabled. The v3 library is built
+even on older CPUs but must not execute there. The compiler's target
+restriction and the [upstream request](https://github.com/anomalyco/blood/issues/8395)
+are why this is a separate build rather than a per-function annotation.
+
 ## Blob verification
 
 Like [git-coworktree 0.1.1](https://github.com/dwisiswant0/git-coworktree/blob/v0.1.1/verify.go#L54-L96),
 Ketsuen rejects a clone when SHA-1 collision detection fires. The
-[streaming implementation](../sha1dc.blood) and [check tables](../sha1dc_checks.blood)
+[streaming implementation](../pkg/sha1dc/sha1dc.blood) and [check tables](../pkg/sha1dc/sha1dc_checks.blood)
 are a Blood adaptation of the MIT-licensed
 [Stevens–Shumow SHA1DC code shipped with Git](https://github.com/git-for-windows/git/tree/730154c22e58a84361cf27e1c3a7fdfaee756f69/sha1dc).
 See [NOTICE](../NOTICE). No separately linked digest library or generator
@@ -78,7 +101,7 @@ object ID. Ordinary SHA-1 blobs retain Git's 20-byte IDs. SHA-256 uses
 metadata, not blob admission decisions.
 
 The [eight-stream path](../streams.blood) uses a separate state, length and
-buffer per descriptor. [Parallel checks](../sha1dc_masks.blood) use the same
+buffer per descriptor. [Parallel checks](../pkg/sha1dc/sha1dc_masks.blood) use the same
 published conditions, followed by the scalar confirmation for each flagged
 lane. A failed group advances no state: each stream is checked individually
 instead. Unequal tails, final padding and incomplete groups use the scalar
@@ -86,7 +109,7 @@ detector. Native tests put both Git fixtures in each lane, vary lengths and
 compare independent streams with standard SHA-1. The block operation has
 a zero-allocation and zero-buffer-copy budget.
 
-[Detector tests](../sha1dc_tests.blood) cover every two-part split for
+[Detector tests](../pkg/sha1dc/sha1dc_tests.blood) cover every two-part split for
 messages 0–260 bytes long, a million-byte stream and both
 [Git regression fixtures](https://github.com/git-for-windows/git/blob/730154c22e58a84361cf27e1c3a7fdfaee756f69/t/t0013-sha1dc.sh):
 `t/t0013/sha-mbles-1.bin` and the first 320 bytes of `t/t0013/shattered-1.pdf`.
@@ -131,12 +154,14 @@ checks 135 Unicode paths with repeated basenames across adjacent and
 nested directories. Exactly 132 must be verified in directory clones,
 and Git must restore the three same-size dirty entries.
 Clone-required runs also exercise 274 entries spanning empty files, uneven
-streams and buffers over 128 KiB. The checks compare contents and the index,
+streams and buffers across 128 and 256 KiB. The checks compare contents and the index,
 verify `ORIG_HEAD`, edit the result in place and retry with dirty LF files.
-On macOS a staged donor change must not leak from a provisional plan.
+On macOS and Linux a staged donor change must not leak from a provisional plan.
 On both x86-64 and ARM64 Linux, CI runs the clone-required fixtures
 on loop-mounted XFS and Btrfs volumes and requires `filefrag` to report
-shared extents. To run that pass locally on an existing volume:
+shared extents. Linux x64 repeats both runs on the same executable with
+`GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2`, requiring generic selection on
+SHA-1 and no SHA-1 dispatch on SHA-256. To run locally on an existing volume:
 
 ```sh
 cd tools

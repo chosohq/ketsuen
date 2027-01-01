@@ -60,24 +60,41 @@ Extract the archive (including the `.tar.gz` on Unix) and put `git-ketsuen`
 or `git-ketsuen.exe` on `PATH`. Check `git ketsuen --version` from a terminal.
 Git discovers the executable by its `git-` prefix. No Blood runtime is needed.
 
-On Linux x64 use `ketsuen-linux-x86_64-v3` for an x86-64-v3 CPU (including
-AVX2). The `ketsuen-linux-x86_64` artifact keeps the generic CPU baseline.
-Both use the same checks. Blood's default x64 source build targets v3;
-set `BLOOD_CPU=generic` for older machines.
+On Linux x64 there is one `ketsuen-linux-x86_64` archive. Its generic
+executable selects the x86-64-v3 verifier only when the CPU **and OS**
+enable the required instructions. Other x64 CPUs keep the portable
+verifier. Both check for collisions. The Ubuntu 24.04 build targets
+glibc, not musl. CPU portability doesn't imply compatibility with older
+system libraries.
 
 To build from source, install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
 and its native build prerequisites. Git 2.36 or newer is recommended.
-The executable, tests and benchmark driver are written in Blood. Only
-filesystem operations need platform bindings. Git is a runtime dependency.
+The executable, libraries, tests and benchmark driver are written in Blood.
+Platform bindings handle filesystem operations and the Linux x64 CPU probe.
+Git is a runtime dependency.
 
 ```sh
 git clone https://github.com/chosohq/ketsuen
 cd ketsuen
 blood pkg fetch
-blood --frozen build --release -o git-ketsuen
+bash scripts/build
 mkdir -p "$HOME/.local/bin"
 install -m 755 git-ketsuen "$HOME/.local/bin/git-ketsuen"
 ```
+
+The script builds both verifier targets on x64 Linux with glibc 2.33+
+and links them into one binary. It requests a generic build on other x64
+Linux systems. For a single portable CPU target instead, run
+`BLOOD_CPU=generic blood --frozen build --release -o git-ketsuen`.
+Blood's default direct x64 build targets v3, **not** automatic dispatch.
+With `KETSUEN_PROFILE=1`, an eligible Linux SHA-1 checkout reports whether
+the runtime selected v3. Neither the binary nor the CPU probe needs Bash.
+
+Two library packages can also be used without the CLI:
+[cpudispatch](pkg/cpudispatch) selects the CPU target and
+[sha1dc](pkg/sha1dc) verifies streams. Both are pure Blood and request
+no host capabilities. The [Linux adapter](linux/host/clone.blood) keeps
+the platform binding and static-library calls in the application.
 
 On Windows, use [Blood's Windows setup](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md)
 and Git for Windows. From PowerShell in the cloned repository:
@@ -177,7 +194,8 @@ checkout. Standalone `include` returns a failure status on errors.
    matching ordinary entries by path, mode, stage and object ID. Skip
    sparse checkouts, incompatible settings and transformed paths. On Unix,
    `eol=lf` paths without other transformations also qualify if no chunk
-   contains a carriage return. For large same-commit APFS checkouts,
+   contains a carriage return. For large same-commit SHA-1 checkouts on
+   Linux and macOS,
    Ketsuen can start staging from the source listing while Git reads
    the target. If the entries or LF paths differ, it discards that stage.
 3. Clone candidates into a private tree. On APFS, try a directory at a

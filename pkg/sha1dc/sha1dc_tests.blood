@@ -1,4 +1,4 @@
-namespace ketsuen
+namespace sha1dc
 
 @budget(max_heap_allocs: 0, max_buffer_copies: 0)
 priv fn checked_parts(a: [u8], b: [u8]) -> Option<[u8; 20]> {
@@ -86,5 +86,20 @@ test "the checked parallel path refuses published Git samples in every lane" {
                 assert !check_wide(parts)
             }
         }
+    }
+}
+
+test "a failed accelerator cannot commit partial state" {
+    let states = fresh_streams()
+    let data = [0u8; 64]
+    let parts: [[u8]; 8] = [data[..]; 8]
+    assert !accelerated(mut states, parts, |mut words: [u32; 40]| -> bool {
+        words[39] = 0
+        false
+    })
+    for i in 0..8 {
+        let state = std.mem.replace(mut states[i], CheckedSha1.new())
+        assert !state.is_rejected() && state.length == 0
+        assert dc_finish(move state) == .Some(std.crypto.sha1(""))
     }
 }

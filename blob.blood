@@ -46,9 +46,9 @@ priv fn check_blob(fd: std.os.Fd, file: Seed, size: u64, mut buffer: std.bytes.B
         return std.bytes.eq(state.finish(), oid)
     }
     if width != 20 { return false }
-    let state = CheckedSha1 {}
-    if !stream_blob(fd, size, file.lf, mut buffer, { part => dc_update(mut state, part) })? { return false }
-    matches_checked(dc_finish(move state), oid[..20])
+    let state = sha1dc.CheckedSha1.new()
+    if !stream_blob(fd, size, file.lf, mut buffer, { part => sha1dc.dc_update(mut state, part) })? { return false }
+    matches_checked(sha1dc.dc_finish(move state), oid[..20])
 }
 
 priv fn inspect_clone(fd: std.os.Fd, file: Seed) -> Option<std.sys.Stat> from {}
@@ -161,13 +161,17 @@ priv fn verification_run(ticket: u64, files: u64, lanes: u64) -> Option<(u64, u6
 }
 
 priv fn stage_files(root: str, temp: str, files: Vec<Seed>) -> Vec<Option<std.sys.CStat>>
-    needs { std.sys.Fs, std.os.Libc, Native, std.tasks.Tasks } {
+    needs { Verifier, std.sys.Fs, std.os.Libc, Native, std.tasks.Tasks } {
     let cores = std.num.min(12u64, std.num.max(1u64, std.tasks.Tasks.width()))
     let overlap = std.os.target() is .MacOs && files.len() >= 128 && cores > 1
-    let width = if overlap { std.num.min(12u64, 3 * cores) } else { std.num.min(cores, files.len()) }
+    let wide = std.os.target() is .Linux && files.len() >= 8 && files[0].oid.len() == 40
+    let width = if overlap {
+        std.num.min(12u64, 3 * cores)
+    } else if wide {
+        stream_workers(cores, files.len(), std.os.nofile_soft_limit(), false)
+    } else { std.num.min(cores, files.len()) }
     let lanes = if overlap { width } else { 1u64 }
     let cursor = std.sync.Atomic.new(0u64)
-    let wide = std.os.target() is .Linux && files.len() >= 8 && files[0].oid.len() == 40
     let results = std.tasks.for_n_bounded(width, 12) { _ =>
         if wide {
             return stage_streams(root, temp, files) { =>

@@ -107,11 +107,12 @@ priv fn stream_fixture(repo: Fixture)
     let src = repo.source
     let dest = "${repo.base}/streams"
     let sizes = [0u64, 1, 55, 57, 63, 64, 65, 65537, 131060, 131071, 131072, 131073, 350000]
+    let large = [262130u64, 262143, 262144, 262145, 350000]
     let data = std.text.repeat("abcdefghijklmn\n", 24000)
     std.sys.Fs.create_dir("$src/files")?
     std.sys.Fs.write_atomic("$src/.gitattributes", "*.md text eol=lf\n")?
     for i in 0..272 {
-        let n = if i < 52 { sizes[i % sizes.len()] } else { i }
+        let n = if i < 52 { sizes[i % sizes.len()] } else if i < 52 + large.len() { large[i - 52] } else { i }
         std.sys.Fs.write_atomic("$src/files/$i.md", "$i ${data[..n]}")?
     }
     std.sys.Fs.write_atomic("$src/files/empty", "")?
@@ -119,6 +120,13 @@ priv fn stream_fixture(repo: Fixture)
     let original = std.sys.Fs.read("$src/.git/index")?
     let added = cli(repo, ["add", "--detach", "../streams", "HEAD"])?
     require(added.stderr.contains("\"stat_cache\":true") && !added.stderr.contains("falling back"), added.stderr)?
+    if std.sys.Env.var("KETSUEN_TEST_V3") is .Some(selected) {
+        if git(repo, src, ["rev-parse", "--show-object-format"])?.trim() == "sha1" {
+            require(added.stderr.contains("v3 selected=$selected"), added.stderr)?
+        } else {
+            require(!added.stderr.contains("v3 selected="), "SHA-256 went through the SHA-1 selector")?
+        }
+    }
     if std.os.target() is .MacOs {
         require(added.stderr.contains("\"tracked\":274,"), "incomplete directory checkout: ${added.stderr}")?
     } else {
@@ -141,7 +149,7 @@ priv fn stream_fixture(repo: Fixture)
     }
     require(std.sys.Fs.read("$src/.git/index")? == original, "streaming updated the donor index")?
     let _ = cli(repo, ["remove", "../streams"])?
-    if std.os.target() is .MacOs {
+    if std.os.target() is .MacOs || std.os.target() is .Linux {
         let _ = git(repo, src, ["add", "files/12.md"])?
         let staged = std.sys.Fs.read("$src/.git/index")?
         let _ = cli(repo, ["add", "--detach", "../streams", "HEAD"])?

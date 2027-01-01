@@ -27,9 +27,13 @@ Three constraints informed the implementation:
   waiting for all other directories. This combines
   [Git's directory locality](https://git-scm.com/docs/parallel-checkout)
   with [Sap's observations about adjacent claims](https://github.com/rtzll/sap/blob/3e2caaa6bcfe19b073f14c4839f543693f7c35f7/docs/benchmark.md).
-  Bound concurrency by the descriptor limit and a maximum of 32 tasks;
-  each has up to eight 128 KiB buffers. A blocked read can lend its CPU
-  slot to another task. Linux uses up to 12 workers and skips repeated
+  APFS can schedule ten verification tasks per available CPU, at most
+  32, with eight 128 KiB buffers per task. Linux uses two tasks per CPU,
+  at most 12, with eight 256 KiB buffers. Both cap the count by complete
+  groups of eight files and reserve 12 descriptor slots per task, with a
+  one-task minimum. A blocked read can lend its CPU slot to another task;
+  Linux reads below 16 KiB avoid the scheduler handoff.
+  Linux skips repeated
   parent checks only for directory components shared with the previous
   validated parent. After checking a private clone,
   keep the worker's final no-follow stat for

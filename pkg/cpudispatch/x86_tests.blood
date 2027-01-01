@@ -1,0 +1,27 @@
+namespace cpudispatch
+
+test "x86-64-v3 requires every active feature, and no unrelated features" {
+    let required: Vec<Vec<u64>> = [[0, 9, 12, 13, 19, 20, 22, 23, 26, 27, 28, 29], [3, 5, 8], [0, 5]]
+    let all = [0u32; 3]
+    for i in 0..3 {
+        for bit in required[i] { all[i] |= 1u32 << bit.to_u32() }
+    }
+    assert from_words(all[0], all[1], all[2]) == .X86_64_v3
+    for i in 0..3 {
+        for bit in 0..32 {
+            let words = [std.u32.MAX; 3]
+            words[i] ^= 1u32 << bit.to_u32()
+            assert (from_words(words[0], words[1], words[2]) == .Generic) == required[i].contains(bit)
+        }
+    }
+}
+
+test "only the enabled registers count and a missing leaf fails closed" {
+    let words = [[0u32, 0, 0x3cd83201, 0], [0u32, 0x128, 0, 0], [0u32, 0, 0x21, 0]]
+    for missing in 0..4 {
+        let target = x86_64 { i =>
+            if i.to_u64() == missing { .None } else { .Some(words[i.to_u64()]) }
+        }
+        assert (target == .X86_64_v3) == (missing == 3)
+    }
+}

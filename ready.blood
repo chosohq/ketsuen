@@ -5,7 +5,7 @@ priv fn ready_for_use(expected: str, actual: str, detached: bool, clean: bool, a
 }
 
 priv fn prepare(args: Vec<str>) -> u8
-    needs { Native, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    needs { Verifier, Native, std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError } {
     if args.len() != 1 || args[0].is_empty() { return usage_error("prepare <standby-path>") }
     if redirected() || !supported(line("", ["version"])?) {

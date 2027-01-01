@@ -1,4 +1,4 @@
-namespace ketsuen
+namespace sha1dc
 
 priv const DC_STEPS: [u64; 32] = [
     58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 65, 65, 65, 65, 65,

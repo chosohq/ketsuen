@@ -1,0 +1,25 @@
+namespace cpudispatch
+
+@derive(Copy, std.Eq)
+pub enum Target {
+    Generic,
+    X86_64_v3,
+}
+
+pub fn x86_64(active: u32 -> Option<[u32; 4]>) -> Target {
+    let .Some(one) = active(0) else { return .Generic }
+    let .Some(seven) = active(1) else { return .Generic }
+    let .Some(ext) = active(2) else { return .Generic }
+    from_words(one[2], seven[1], ext[2])
+}
+
+pub fn from_words(ecx1: u32, ebx7: u32, ecx_ext1: u32) -> Target {
+    let basic = 0x3cd83201u32
+    let structured = 0x128u32
+    let extended = 0x21u32
+    if (ecx1 & basic) == basic && (ebx7 & structured) == structured && (ecx_ext1 & extended) == extended {
+        .X86_64_v3
+    } else {
+        .Generic
+    }
+}

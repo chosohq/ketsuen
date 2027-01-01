@@ -1,0 +1,12 @@
+namespace ketsuen
+
+priv layer Verifier.Builtin: Verifier {
+    fn selected_v3() -> bool { false }
+    fn blocks(mut states: [sha1dc.CheckedSha1; 8], parts: [[u8]; 8]) -> bool {
+        sha1dc.dc_wide(mut states, parts)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    provide { Native, std.os.Libc, std.tasks.PoolTasks, Verifier.Builtin } { run_cli() }
+}

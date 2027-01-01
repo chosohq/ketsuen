@@ -66,10 +66,9 @@ priv fn stop_pipeline(move pipe: Pipeline) {
 }
 
 priv fn stage_pipeline(root: str, temp: str, files: Vec<Seed>) -> (Vec<Group>, Vec<Option<std.sys.CStat>>)
-    needs { Native, std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    needs { Verifier, Native, std.os.Libc, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
     let mode = checkout_mode(at(temp, "directory"), 511)?
-    let cap = std.num.max(1u64, std.os.nofile_soft_limit() / 12)
-    let width = std.num.min(std.num.min(cap, 32u64), std.tasks.Tasks.width() * 6)
+    let width = stream_workers(std.tasks.Tasks.width(), files.len(), std.os.nofile_soft_limit(), true)
     let pipe = Pipeline {
         jobs: std.sync.Channel.new<Job>(0), pending: std.sync.Atomic.new(1u64), mode,
         limit: std.num.max(128u64, files.len() / 4),
