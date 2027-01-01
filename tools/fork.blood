@@ -61,7 +61,12 @@ priv fn fork_fixture(repo: Fixture, require_clone: bool)
     let unstaged = fork_diff(repo, src, false)?
     let original = std.sys.Fs.read("$src/.git/index")?
     let created = success(invoke(repo, "$src/src", repo.cli, ["fork", "-b", "try/one", "--print-path"])?)?
-    require(std.sys.Fs.resolve(created.stdout.trim())? == std.sys.Fs.resolve(one)?, "wrong inferred fork path")?
+    let printed = created.stdout.trim()
+    let expected = std.sys.Fs.lstat(one)?
+    let actual = std.sys.Fs.lstat(printed)?
+    require(std.path.is_abs_in(std.path.host_flavor(), printed) && actual.kind == .Dir && expected.kind == .Dir
+        && actual.file_id().is_some() && actual.file_id() == expected.file_id(), "wrong inferred fork path: $printed vs $one")?
+    if printed != one { std.sys.Stdio.write_out("fork: same directory under $printed and $one\n")? }
     let _ = cli(repo, ["fork", "-b", "try/two", "../two 日本語", "--untracked", "--include", "target", "--include", "cache"])?
     let _ = cli(repo, ["fork", "--detach", "../three"])?
     let copies = [one.clone(), two.clone(), three.clone()]
