@@ -30,13 +30,14 @@ priv enum Rule {
     ForkOptions,
     ForkEntry,
     ForkLink,
+    ForkCandidate,
 }
 
-priv const RULES: [Rule; 28] = [
+priv const RULES: [Rule; 29] = [
     .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
     .Workers, .Run, .ArmWorkers, .CheckedBlob, .VectorBlocks, .TargetPlan, .IndexMatch,
     .CpuTarget, .NativeReturn, .StreamWidth, .AppleWidth, .StagedRepair, .WindowsExtent, .GroupOnly,
-    .ForkOptions, .ForkEntry, .ForkLink,
+    .ForkOptions, .ForkEntry, .ForkLink, .ForkCandidate,
 ]
 
 priv fn Rule.id(rule: Rule) -> str {
@@ -69,6 +70,7 @@ priv fn Rule.id(rule: Rule) -> str {
         .ForkOptions => "K26",
         .ForkEntry => "K27",
         .ForkLink => "K28",
+        .ForkCandidate => "K29",
     }
 }
 
@@ -102,6 +104,7 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .ForkOptions => 18,
         .ForkEntry => 20,
         .ForkLink => 12,
+        .ForkCandidate => 16,
     }
 }
 
@@ -135,6 +138,7 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .ForkOptions => n < 5,
         .ForkEntry => n % 10 < 3,
         .ForkLink => n < 4,
+        .ForkCandidate => n == 15,
     }
 }
 
@@ -283,6 +287,7 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
                 "../../file", "../.git/config", "lib/../file", "C:/file", "dir\\file", ""]
             link_target("cache/bin/tool", targets[n], "cache").is_some()
         },
+        .ForkCandidate => fork_candidate(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0),
     }
 }
 
@@ -392,7 +397,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 28
+        assert proved == 29
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }

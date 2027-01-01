@@ -47,8 +47,9 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K26 | [Fork arguments](../fork.blood) | 18 vectors including branch, detached, `--`, missing and conflicting flags, unsafe and overlapping includes | 19 | 18 |
 | K27 | [Fork index admission](../fork_index.blood) | Two object widths × ten entries covering regular and executable files, links, gitlinks, flags, stages and traversal | 21 | 20 |
 | K28 | [Relative fork links](../fork_files.blood) | 12 lexical targets including sibling traversal within a selection, escape, absolute paths and Git metadata | 13 | 12 |
+| K29 | [Fork verification candidates](../fork_stage.blood) | All combinations of regular file, regular index mode, single link and matching executable bit | 17 | 16 |
 
-The 28 graphs cover **447 states and 419 edges**. They prove the stated
+The 29 graphs cover **464 states and 435 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -192,11 +193,15 @@ binary diffs against Git, including staged then edited files, a rename,
 staged and unstaged deletion and `git rm --cached`. It checks the original
 index byte for byte, tests untracked and ignored selections separately
 from `.worktreeinclude`, commits in one copy and rechecks the others.
+Among 128 binary siblings it checks a same-size donor edit, a populated
+stat entry for a clean copy and an immediate same-size edit in the fork.
+CRLF worktree bytes must survive an LF index. An ignored `.env` beside
+otherwise eligible files must stay out of an unselected directory batch.
 Clone-required Linux runs also check shared extents. Negative cases
-include occupied branches and paths, nested repositories, tracked files
+include index locks, checkout filters, occupied branches and paths, nested repositories, tracked files
 inside ignored directories, escaping links on Unix, intent-to-add,
-skip-worktree and unmerged entries. K26–K28 model argument, entry and
-link decisions, not filesystem identity or atomic publication.
+skip-worktree and unmerged entries. K26–K29 model argument, entry,
+link and candidate decisions, not filesystem identity or atomic publication.
 
 The [Pulumi runner](../tools/pulumi.blood) separately checks every measured
 checkout against an isolated reference: commit, index tree, clean tracked

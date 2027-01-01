@@ -13,6 +13,7 @@ priv struct Seed {
     priv lf: bool
     priv batched: bool = false
     priv discard: bool = false
+    priv copy_bytes: bool = false
 }
 
 priv fn compatible(dir: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {

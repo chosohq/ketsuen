@@ -384,7 +384,9 @@ priv fn check() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         let tmp = std.r#test.TempDir.new_in(root, "benchmark")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let repo = Fixture { cli: std.sys.Fs.resolve(binary)?, base: tmp.path(), source: tmp.join("source")? }
-        if args.contains("--pulumi") {
+        if args.contains("--fork") {
+            benchmark_fork(repo, args.contains("--extras"))?
+        } else if args.contains("--pulumi") {
             pulumi(repo)?
         } else {
             initialize(repo, "sha1")?

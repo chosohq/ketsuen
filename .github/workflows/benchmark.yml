@@ -6,6 +6,8 @@ on:
     paths:
       - .github/workflows/benchmark.yml
       - tools/pulumi.blood
+      - tools/fork_benchmark.blood
+      - fork*.blood
       - scripts/build
       - scripts/build-apple
       - apple/**.blood
@@ -21,7 +23,7 @@ jobs:
   pulumi:
     name: Pulumi on APFS
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       BLOOD_TOOLCHAIN: local
       BLOOD_CPU: apple-m1
@@ -62,6 +64,11 @@ jobs:
       - name: Compare on-demand worktree creation through first status
         working-directory: tools
         run: KETSUEN_PROFILE=1 KETSUEN_PULUMI="$RUNNER_TEMP/input" blood --frozen run -- --benchmark --pulumi
+      - name: Compare dirty forks through first tracked status
+        working-directory: tools
+        run: |
+          mv "$RUNNER_TEMP/bin/git-ketsuen-start" "$RUNNER_TEMP/stock"
+          KETSUEN_PULUMI="$RUNNER_TEMP/input" blood --frozen run -- --benchmark --fork
 
   windows-build:
     name: Build Windows benchmark inputs
@@ -120,13 +127,13 @@ jobs:
             arch: amd64
             host: X64
             machine: 0x8664
-            timeout: 40
+            timeout: 55
           - name: Pulumi on Windows arm64
             runner: windows-11-arm
             arch: arm64
             host: Arm64
             machine: 0xaa64
-            timeout: 40
+            timeout: 55
           - name: Checkout workers on Windows arm64
             runner: windows-11-arm
             arch: arm64
@@ -164,3 +171,6 @@ jobs:
           git -C "$env:KETSUEN_PULUMI" update-ref --no-deref HEAD FETCH_HEAD
           if ($arch -eq 'Arm64' -and [Environment]::ProcessorCount -ge 4) { $env:KETSUEN_EXPECT_ARM_WORKERS = '16' }
           .\runner.exe --benchmark --pulumi ${{ matrix.sweep && '--workers' || '' }}
+          if ('${{ matrix.sweep }}' -ne 'true') {
+            .\runner.exe --benchmark --fork
+          }

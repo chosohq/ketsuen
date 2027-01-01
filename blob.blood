@@ -86,9 +86,12 @@ priv fn open_clone(root: str, to: str, file: Seed)
         let src = std.os.open(at(root, file.name), std.os.O_NONBLOCK | std.os.o_nofollow(), 0) ?? return .None
         defer std.os.close_quiet(move src)
         let info = std.sys.stat_meta(src.fstat() ?? return .None)
-        if info.kind != .File || !worth_cloning(info.len, file.name.contains("/")) { return .None }
+        if info.kind != .File || (!file.copy_bytes && !worth_cloning(info.len, file.name.contains("/"))) { return .None }
         let fd = std.os.open(to, std.os.O_RDWR | std.os.O_CREAT | std.os.O_EXCL, file.mode) ?? return .None
-        if !(clone_blocks(src, fd, info.len) ?? false) {
+        let copied = if file.copy_bytes {
+            info.len == 0 || (std.os.copy_file_range_all(src, fd) ?? .None) == .Some(info.len)
+        } else { clone_blocks(src, fd, info.len) ?? false }
+        if !copied {
             std.os.close_quiet(move fd)
             return .None
         }

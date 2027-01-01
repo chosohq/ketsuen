@@ -1,0 +1,136 @@
+namespace ketsuen
+
+priv struct ForkStage {
+    priv files: Vec<ForkFile>
+    priv tracked: u64
+    priv text: Option<str>
+    priv pending: std.bytes.Bytes
+}
+
+priv fn fork_candidate(regular_file: bool, index_mode: bool, single_link: bool, mode_matches: bool) -> bool {
+    regular_file && index_mode && single_link && mode_matches
+}
+
+priv fn fork_seeds(source: Checkout, snapshot: ForkSnapshot, tree: str, files: Vec<ForkFile>, tracked: u64,
+    text: str, clone: bool)
+    -> Vec<Seed> from { snapshot } needs { std.sys.Fs } fails { std.sys.IoError } {
+    let seeds: Vec<Seed> = []
+    let mode = checkout_mode("$tree-mode", 511)?
+    let i = 0u64
+    let previous: view str = ""
+    let normalized = text.split_views("\0")
+    let line = 0u64
+    let identities = Set.with_capacity<std.sys.FileId>(tracked)
+    for row in snapshot.entries.split_views("\0") {
+        if row.is_empty() { continue }
+        let name: view str = row[source.head.len() + 12..]
+        if i >= tracked || files[i].name != name { continue }
+        let info = files[i].info
+        if info.nlink == 1 && !identities.insert(info.file_id() ?? fail std.sys.io(.Invalid, name.to_owned())) {
+            fail std.sys.io(.Invalid, "ambiguous fork path: $name")
+        }
+        let executable = row.starts_with("H 100755 ")
+        if fork_candidate(info.kind == .File, !row.starts_with("H 120000 "), info.nlink == 1,
+            executable == (info.mode & 64 != 0)) {
+            let parent = std.path.parent_view(name) ?? ""
+            if !(std.os.target() is .MacOs) && parent != previous && !parents(tree, name, true, previous)? {
+                fail std.sys.io(.Invalid, "unsafe fork directory: $parent")
+            }
+            previous = parent
+            let oid: view str = row[9..9 + source.head.len()]
+            while line < normalized.len() && normalized[line] < name { line += 1 }
+            let lf = line < normalized.len() && normalized[line] == name
+            seeds.push(Seed { name, oid, mode: mode & info.mode.to_u32(), executable, sample: seeds.len(), lf,
+                copy_bytes: !clone })
+        }
+        i += 1
+    }
+    seeds
+}
+
+priv fn fork_hints(source: Checkout, snapshot: ForkSnapshot, tree: str, index: str, files: Vec<ForkFile>,
+    tracked: u64, seeds: Vec<Seed>, staged: Vec<Option<std.sys.CStat>>, mut done: Vec<bool>, profile: bool) -> std.bytes.Bytes
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.with_capacity(12 + seeds.len() * 128)
+    data.push_str("DIRC")
+    data.push_u32_be(2)
+    data.push_u32_be(0)
+    let count = 0u32
+    let i = 0u64
+    let next = 0u64
+    let pending = std.bytes.Bytes.new()
+    for row in snapshot.entries.split_views("\0") {
+        if row.is_empty() { continue }
+        let name: view str = row[source.head.len() + 12..]
+        let found = i
+        if i < tracked && files[i].name == name { i += 1 }
+        if next < seeds.len() && seeds[next].name == name {
+            let file = seeds[next]
+            let verified = staged[next]
+            next += 1
+            if verified is .Some(raw) {
+                let info = std.sys.stat_meta(raw)
+                if found == i || info.file_id().is_none() || info.file_id() == files[found].info.file_id()
+                    || info.len != files[found].info.len || !add_hint(mut data, file, raw) {
+                    fail std.sys.io(.Invalid, "invalid fork clone: $name")
+                }
+                count += 1
+                done[found] = true
+                continue
+            }
+            let path = at(tree, name)
+            if std.sys.Fs.exists(path)? {
+                if !is_file(path) { fail std.sys.io(.Invalid, "fork path collision: $name") }
+                std.sys.Fs.remove(path)?
+            }
+        }
+        pending.push_str(row[2..])
+        pending.push_byte(0)
+    }
+    if count > 0 {
+        data.put_u32_be(8, count)
+        finish_index(mut data, source.head.len())
+        std.sys.Fs.write_atomic(index, data.view_of())?
+    }
+    if profile {
+        std.sys.Stdio.eprintln("ketsuen: fork verified=$count tracked=$tracked")
+    }
+    pending
+}
+
+priv fn fork_attributes(source: Checkout, snapshot: ForkSnapshot, same_volume: bool) -> Option<str>
+    needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    if !same_volume || std.os.target() is .Windows || snapshot.entries.len() < 8192 { return .None }
+    let (ok, entries, text) = all {
+        compatible(source.root)?,
+        capture_git(fork_git(source.root, ["ls-files", "-z", "-v", "--stage", "--", PLAIN, LF]))?,
+        capture_git(fork_git(source.root, ["ls-files", "-z", "--", LF]))?,
+    }
+    if !ok || entries != snapshot.entries { return .None }
+    .Some(move text)
+}
+
+priv fn stage_fork(source: Checkout, snapshot: ForkSnapshot, plan: Fork, tree: str, index: str,
+    same_volume: bool, clone: bool, profile: bool) -> ForkStage
+    needs { Verifier, Native, std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let (inventory, text) = all {
+        fork_files(source, snapshot, plan)?,
+        fork_attributes(source, snapshot, same_volume)?,
+    }
+    let (files, tracked) = move inventory
+    let done = Vec.filled(files.len(), false)
+    let seeds: Vec<Seed> = if (clone || std.os.target() is .Linux) && text is .Some(lf) {
+        fork_seeds(source, snapshot, tree, files, tracked, lf, clone)?
+    } else { [] }
+    let staged = if std.os.target() is .MacOs && !seeds.is_empty() && source.head.len() == 40 {
+        let (_, rows) = stage_pipeline(source.root, tree, seeds)?
+        move rows
+    } else {
+        if std.os.target() is .MacOs && !seeds.is_empty() { batch_directories(source.root, tree, mut seeds)? }
+        stage_files(source.root, tree, seeds)
+    }
+    let pending = fork_hints(source, snapshot, tree, index, files, tracked, seeds, staged, mut done, profile)?
+    copy_fork(source.root, tree, files, clone, done)?
+    ForkStage { files: move files, tracked, text: move text, pending: move pending }
+}

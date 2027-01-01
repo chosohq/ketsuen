@@ -87,14 +87,18 @@ priv fn hint_file(target: Checkout, files: Vec<Seed>, staged: Vec<Option<std.sys
     data.put_u32_be(8, count)
     let complete = std.os.target() is .MacOs && count.to_u64() == files.len()
         && preserve_tree(at(target.admin, "index"), mut data, target.head.len() / 2)
-    if target.head.len() == 40 {
+    finish_index(mut data, target.head.len())
+    .Some(Hints { data: move data, complete })
+}
+
+priv fn finish_index(mut data: std.bytes.Bytes, digits: u64) {
+    if digits == 40 {
         let digest = std.crypto.sha1(data.view_of())
         data.push_bytes(digest)
     } else {
         let digest = std.crypto.sha256(data.view_of())
         data.push_bytes(digest)
     }
-    .Some(Hints { data: move data, complete })
 }
 
 priv fn with_index(root: str, path: str, args: Vec<str>) -> u8

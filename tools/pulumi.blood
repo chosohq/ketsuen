@@ -3,7 +3,8 @@ namespace ketsuen.tools
 priv const PULUMI_COMMIT: str = "430261138aa08539cd598b9269bfe8f82fd49b78"
 priv const PULUMI_TREE: str = "56771086e70ddbd601b405740afddc2b7a42510a"
 
-priv fn check_files(source: str, dest: str, names: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn check_files(source: str, dest: str, names: str, expected_bytes: u64 = 1255510318, deleted: str = "")
+    needs { std.sys.Fs } fails { std.sys.IoError } {
     let left = std.bytes.Bytes.new()
     let right = std.bytes.Bytes.new()
     let count: u64 = 0
@@ -12,6 +13,10 @@ priv fn check_files(source: str, dest: str, names: str) needs { std.sys.Fs } fai
         if name.is_empty() { continue }
         let a = "$source/$name"
         let b = "$dest/$name"
+        if name == deleted {
+            require(!std.sys.Fs.exists(a)? && !std.sys.Fs.exists(b)?, "deleted file restored: $name")?
+            continue
+        }
         let original = std.sys.Fs.lstat(a)?
         let copy = std.sys.Fs.lstat(b)?
         require(original.kind == .File && copy.kind == .File && original.len == copy.len
@@ -24,7 +29,7 @@ priv fn check_files(source: str, dest: str, names: str) needs { std.sys.Fs } fai
         bytes += copy.len
         count += 1
     }
-    require(count == 14811 && bytes == 1255510318, "unexpected Pulumi checkout")?
+    require(count == 14811 && bytes == expected_bytes, "unexpected Pulumi checkout")?
 }
 
 priv fn time_add(repo: Fixture, program: str, names: str, round: u64) -> (u64, u64)
@@ -71,7 +76,7 @@ priv fn time_add(repo: Fixture, program: str, names: str, round: u64) -> (u64, u
     (elapsed, ready)
 }
 
-priv fn pulumi(repo: Fixture)
+priv fn pulumi_source(repo: Fixture)
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let input = std.sys.Env.var("KETSUEN_PULUMI") ?? fail std.sys.io(.Invalid, "set KETSUEN_PULUMI to the local clone")
     std.sys.write_text("${repo.base}/empty", "")?
@@ -79,6 +84,11 @@ priv fn pulumi(repo: Fixture)
     let _ = git(repo, repo.source, ["config", "core.autocrlf", "false"])?
     let _ = git(repo, repo.source, ["checkout", "-q", "--detach", PULUMI_COMMIT])?
     require(git(repo, repo.source, ["rev-parse", "HEAD^{tree}"])?.trim() == PULUMI_TREE, "wrong input tree")?
+}
+
+priv fn pulumi(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    pulumi_source(repo)?
     let names = git(repo, repo.source, ["ls-files", "-z"])?
     let diagnosis = cli(repo, ["doctor", "--json"])?
     std.sys.Stdio.write_out(diagnosis.stdout)?

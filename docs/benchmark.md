@@ -9,7 +9,8 @@ Blood executable and a native build of the upstream 0.1.1 source. Its
 [Windows implementation](https://github.com/dwisiswant0/git-coworktree/blob/4f5e181061b3fc560f4df61ce510dbbea0a1c417/main_windows.go)
 delegates to Git. Sap 0.3.0 only runs on macOS. The driver prints the
 volume probe and `workers` so an NTFS run isn't confused with ReFS.
-Set `KETSUEN_PROFILE=1` to print phase times for managed adds.
+Set `KETSUEN_PROFILE=1` on the CLI to print phase times for managed adds
+or forks. For `fork` this also reports the verified and tracked file counts.
 
 Three constraints informed the implementation:
 
@@ -293,6 +294,42 @@ not bytes. For this tree, four contiguous groups of equal file counts
 contain about 764, 129, 79 and 222 MiB. More workers can reduce the longest
 queue, but each one also costs another process and may contend for IO.
 Compare worker counts within a single run, not across runner generations.
+
+## Fork on Pulumi
+
+Build the release with `bash scripts/build`. Use the same `PATH`,
+`KETSUEN_TEST_DIR`, pinned input and `tools` directory as
+[standard add](#standard-add-on-pulumi). No git-coworktree installation
+is required: ordinary worktree creation doesn't reproduce a dirty index.
+
+```sh
+blood --frozen run -- --benchmark --fork
+blood --frozen run -- --benchmark --fork --extras
+```
+
+The [Blood runner](../tools/fork_benchmark.blood) stages `README.md` and a
+new binary, edits both again, changes `.editorconfig` and deletes
+`CODE-OF-CONDUCT.md`. The result is 14,811 tracked working files and
+1,255,506,883 bytes. It times `git ketsuen fork -b try/one`, Sap on macOS
+if installed, and an optional prior build named `git-ketsuen-start`.
+The Git control writes separate staged and unstaged binary patches, runs
+`worktree add -b`, then applies the first patch with `--index` and the
+second without it. The control is specific to this fixture, not a
+general replacement for `fork`.
+
+`--extras` adds 64 untracked notes and 512 ignored files (128 MiB)
+under `node_modules`. It passes `--untracked --include node_modules`
+and omits the Git control, which doesn't copy those files. No pool or
+standby is used. Run each selection independently.
+
+Discard round zero. Rotate the order for six measured rounds. Both timers
+start immediately before creation. The second ends after
+`git status --porcelain --untracked-files=no`. For the cost of status
+alone subtract within each row, **then** take the median. Outside both
+timers check the commit, branch, tracked status, both binary diffs, donor
+index bytes, tracked file modes, independent identities, file contents
+and deletion, then remove the worktree and branch. The benchmark reports
+microseconds, not space saved.
 
 ## Synthetic fixtures
 

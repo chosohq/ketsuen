@@ -30,6 +30,12 @@ priv fn fork_fixture(repo: Fixture, require_clone: bool)
     }
     let large = std.text.repeat("data", 262144)
     std.sys.write_text("$src/large", large)?
+    std.sys.Fs.create_dir("$src/pack")?
+    std.sys.write_text("$src/.gitattributes", "*.txt text eol=lf\n")?
+    for n in 0..128 { std.sys.write_text("$src/pack/sibling-$n", "blob-$n\0\r\n")? }
+    std.sys.write_text("$src/pack/text.txt", "line\n")?
+    std.sys.Fs.create_dir("$src/mixed")?
+    for n in 0..8 { std.sys.write_text("$src/mixed/file-$n", "regular\n")? }
     if !(std.os.target() is .Windows) {
         std.sys.Fs.symlink("../large", "$src/src/link")?
         std.sys.write_text("$src/src/new\nline", "newline")?
@@ -44,6 +50,9 @@ priv fn fork_fixture(repo: Fixture, require_clone: bool)
     let _ = git(repo, src, ["mv", "old", "new"])?
     std.sys.write_text("$src/src/fix", "edited\n")?
     std.sys.write_text("$src/binary", "edited\0binary")?
+    std.sys.write_text("$src/pack/sibling-7", "edit-7\0\r\n")?
+    std.sys.write_text("$src/pack/text.txt", "line\r\n")?
+    std.sys.write_text("$src/mixed/.env", "excluded")?
     std.sys.Fs.remove("$src/delete")?
     std.sys.write_text("$src/untracked", "local")?
     std.sys.write_text("$src/.env", "not selected")?
@@ -57,8 +66,6 @@ priv fn fork_fixture(repo: Fixture, require_clone: bool)
         std.sys.set_file_mode(fd, 493)?
         std.sys.Fs.symlink("deep/build", "$src/target/link")?
     }
-    let staged = fork_diff(repo, src, true)?
-    let unstaged = fork_diff(repo, src, false)?
     let original = std.sys.Fs.read("$src/.git/index")?
     let created = success(invoke(repo, "$src/src", repo.cli, ["fork", "-b", "try/one", "--print-path"])?)?
     let printed = created.stdout.trim()
@@ -69,12 +76,20 @@ priv fn fork_fixture(repo: Fixture, require_clone: bool)
     if printed != one { std.sys.Stdio.write_out("fork: same directory under $printed and $one\n")? }
     let _ = cli(repo, ["fork", "-b", "try/two", "../two 日本語", "--untracked", "--include", "target", "--include", "cache"])?
     let _ = cli(repo, ["fork", "--detach", "../three"])?
+    require(std.sys.Fs.read("$src/.git/index")? == original, "fork rewrote donor index")?
+    let staged = fork_diff(repo, src, true)?
+    let unstaged = fork_diff(repo, src, false)?
     let copies = [one.clone(), two.clone(), three.clone()]
     for dir in copies {
         require(git(repo, dir, ["rev-parse", "HEAD"])? == head, "wrong fork commit")?
         require(fork_diff(repo, dir, true)? == staged && fork_diff(repo, dir, false)? == unstaged, "fork changed a diff")?
         require(std.sys.Fs.read_text("$dir/src/fix")? == "edited\n" && std.sys.Fs.read_text("$dir/binary")? == "edited\0binary",
             "working bytes missing")?
+        require(std.sys.Fs.read_text("$dir/pack/sibling-7")? == "edit-7\0\r\n"
+            && std.sys.Fs.read_text("$dir/pack/text.txt")? == "line\r\n" && !std.sys.Fs.exists("$dir/mixed/.env")?,
+            "fork changed a dirty sibling, converted text or copied an ignored file")?
+        let clean = git(repo, dir, ["ls-files", "--debug", "--", "pack/sibling-8"])?
+        require(clean.contains("size: 9\t"), "missing clean fork stat cache: $clean")?
         require(!std.sys.Fs.exists("$dir/delete")? && !std.sys.Fs.exists("$dir/staged-delete")?
             && !std.sys.Fs.exists("$dir/.env")?, "deleted or ignored file leaked")?
         require(std.sys.Fs.lstat("$dir/large")?.file_id() != std.sys.Fs.lstat("$src/large")?.file_id(), "source hard link")?
@@ -94,7 +109,9 @@ priv fn fork_fixture(repo: Fixture, require_clone: bool)
         let extents = success(invoke(repo, one, "filefrag", ["-v", "large"])?)?
         require(extents.stdout.contains("shared"), "fork did not share extents")?
     }
-    require(std.sys.Fs.read("$src/.git/index")? == original, "fork rewrote donor index")?
+    overwrite("$one/pack/sibling-8", "edit")?
+    require(git(repo, one, ["status", "--porcelain", "--", "pack/sibling-8"])?.contains(" M pack/sibling-8")
+        && std.sys.Fs.read_text("$src/pack/sibling-8")? == "blob-8\0\r\n", "same-size edit hidden by fork cache")?
     overwrite("$one/large", "EDIT")?
     std.sys.write_text("$one/src/fix", "independent")?
     let _ = git(repo, one, ["add", "src/fix"])?
@@ -108,6 +125,12 @@ priv fn fork_fixture(repo: Fixture, require_clone: bool)
     refuse_fork(repo, ["fork", "-d", "../blocked", "--include", "src"], blocked)?
     refuse_fork(repo, ["fork", "-d", "nested"], "$src/nested")?
     refuse_fork(repo, ["fork", "-d", ".git/bad"], "$src/.git/bad")?
+    std.sys.write_text("$src/.git/index.lock", "locked")?
+    refuse_fork(repo, ["fork", "-d", "../blocked"], blocked)?
+    std.sys.Fs.remove("$src/.git/index.lock")?
+    std.sys.write_text("$src/.gitattributes", "pack/* filter=unavailable\n")?
+    refuse_fork(repo, ["fork", "-d", "../blocked"], blocked)?
+    let _ = git(repo, src, ["restore", ".gitattributes"])?
     let _ = git(repo, src, ["config", "hook.example.event", "post-checkout"])?
     let _ = git(repo, src, ["config", "hook.example.command", "false"])?
     refuse_fork(repo, ["fork", "-d", "../blocked"], blocked)?

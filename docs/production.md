@@ -121,7 +121,22 @@ rejects the submission, use the submission ID in the signing log with
 | Content and metadata | [Blob verifier](../blob.blood), [stream workers](../streams.blood) | Check actual staged bytes, modes, identity and stability. A mismatch leaves Git to write the committed file. Never waive a collision rejection. |
 | Index and publication | [Private hints](../stat_cache.blood) and Git | Git serializes the index. Check the Git-written tree, original index and lock identity; stop on a conflict rather than replacing another writer's index. |
 | Local-only files and hooks | [Includes](../include.blood) and Git | Copy only explicit ignored regular files without replacement. Hook failure returns nonzero and preserves the checkout. |
-| [Fork unfinished work](../fork.blood) | Git rebuilds the [private index](../fork_index.blood) from stage-0 object IDs and modes. Blood [copies and compares working bytes](../fork_files.blood) separately. | Check staged changes with intent-to-add hidden, tracked status, source metadata and `HEAD` before registration. Install files and index without replacement. A mismatch stops the fork; never reset it to `HEAD`. |
+| [Fork unfinished work](../fork.blood) | Git writes the [private index](../fork_index.blood) from stage-0 object IDs and modes. Only [verified private copies](../fork_stage.blood) supply stat hints. Other files use [independent copying and comparison](../fork_files.blood). | Check staged changes with intent-to-add hidden, tracked state, source metadata and `HEAD` before registration. Install files and index without replacement. Never reset to `HEAD`. |
+
+For larger compatible indexes on the same volume, `fork` checks each
+eligible private file against **its own staged blob**, not `HEAD` or a
+different file with the same staged ID. APFS can clone exact directory
+groups. Linux uses reflinks or, without clone support, `copy_file_range`
+when available. Changed files, links, selected extras and unsupported
+conversions never inherit a clean hint. Git refreshes the private index
+even when the calling application disables optional source index writes.
+On Windows, Git supplies all stat information.
+
+Git may report a size change for CRLF working bytes that normalize to an
+unchanged LF blob. If tracked status differs, require the raw working
+diffs to agree, using a private copy of the original index for that
+comparison. Otherwise stop before registration. Check the published
+entries and tracked status against the verified private result.
 
 Use trusted local repositories and a single writer per worktree. Git
 hooks, filters and include patterns are part of that trust boundary.

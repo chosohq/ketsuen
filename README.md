@@ -67,6 +67,10 @@ git ketsuen fork --detach ../scratch --untracked --print-path
   Where cloning isn't available, `fork` copies bytes, never hard links.
   `--print-path` prints only the resulting absolute path on success.
 
+On large compatible Linux and macOS worktrees, `fork` verifies private
+copies against their staged blobs so Git can skip rereading clean files
+on the first status. [Measure both creation and first status](docs/benchmark.md#fork-on-pulumi).
+
 `fork` needs Git 2.45+ with `--no-lazy-fetch`, a committed `HEAD` and
 an unlocked index. It stops on conflicts, intent-to-add, skip-worktree or
 assume-unchanged flags, sparse checkouts, submodules, checkout filters,
