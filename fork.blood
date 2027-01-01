@@ -121,7 +121,7 @@ priv fn register_fork(source: Checkout, plan: Fork, dest: str, tree: str, index:
     let temp = scratch(target.admin)?
     defer clear_scratch(temp)
     let ready = at(temp, "index")
-    let _ = std.sys.Fs.copy_file_with(index, ready, .{ overwrite: .FailIfExists })?
+    copy_fork_index(index, ready, std.sys.Fs.lstat(index)?)?
     publish_tree(tree, dest)?
     if !owns_lock(fd, lock) || !move_new(ready, target_index) { fail std.sys.io(.Invalid, "cannot install fork index") }
     let (entries, status) = all { fork_entries(dest)?, fork_status(dest)? }

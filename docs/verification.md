@@ -197,6 +197,9 @@ Among 128 binary siblings it checks a same-size donor edit, a populated
 stat entry for a clean copy and an immediate same-size edit in the fork.
 CRLF worktree bytes must survive an LF index. An ignored `.env` beside
 otherwise eligible files must stay out of an unselected directory batch.
+With `core.checkStat=minimal`, set an edited file and its index to the
+same fixed timestamp. Git must still see both the staged and unstaged
+versions, even when the CRLF path requires a private diff comparison.
 Clone-required Linux runs also check shared extents. Negative cases
 include index locks, checkout filters, occupied branches and paths, nested repositories, tracked files
 inside ignored directories, escaping links on Unix, intent-to-add,

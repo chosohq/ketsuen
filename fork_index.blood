@@ -147,6 +147,15 @@ priv fn fork_blobs(source: Checkout, snapshot: ForkSnapshot) needs { std.sys.Pro
     if types != std.text.repeat("blob\n", count) { fail std.sys.io(.Invalid, "missing or non-blob index object") }
 }
 
+priv fn copy_fork_index(from: str, to: str, original: std.sys.Stat)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.copy_file_with(from, to, .{ overwrite: .FailIfExists })?
+    if bytes != original.len || std.sys.Fs.lstat(from)? != original {
+        fail std.sys.io(.Invalid, "fork index changed during copy")
+    }
+    std.sys.Fs.set_times_nofollow(to, .Omit, .At { value: original.modified })?
+}
+
 priv fn fork_index(source: Checkout, snapshot: ForkSnapshot, plan: Fork, tree: str, index: str,
     stage: ForkStage, before: str, working: str) -> str
     needs { std.sys.Process, std.tasks.Tasks, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
@@ -171,7 +180,7 @@ priv fn fork_index(source: Checkout, snapshot: ForkSnapshot, plan: Fork, tree: s
     let status = capture_git(fork_private(source, tree, index, status_args()))?
     if status != working {
         let shadow = "$index.original"
-        let _ = std.sys.Fs.copy_file_with(at(source.admin, "index"), shadow, .{ overwrite: .FailIfExists })?
+        copy_fork_index(at(source.admin, "index"), shadow, snapshot.index)?
         let original = capture_git(fork_private(source, source.root, shadow, working_args()))?
         if original != capture_git(fork_private(source, tree, index, working_args()))? {
             fail std.sys.io(.Invalid, "cannot reproduce working state; check intent-to-add entries and local configuration")

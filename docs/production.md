@@ -137,6 +137,8 @@ unchanged LF blob. If tracked status differs, require the raw working
 diffs to agree, using a private copy of the original index for that
 comparison. Otherwise stop before registration. Check the published
 entries and tracked status against the verified private result.
+Preserve each index's modification time when copying it: a newer timestamp
+can stop Git from checking same-size edits made at the index timestamp.
 
 Use trusted local repositories and a single writer per worktree. Git
 hooks, filters and include patterns are part of that trust boundary.
