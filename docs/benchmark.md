@@ -252,7 +252,11 @@ GitHub's virtualized M1 or Linux.
 
 This is the [14,811-file tree from Sap's demo](https://github.com/rtzll/sap/blob/3e2caaa6bcfe19b073f14c4839f543693f7c35f7/twig-results/README.md).
 The [Blood runner](../tools/pulumi.blood) creates an isolated local clone of
-the pinned commit. Each tool gets one warm-up and six timed checkouts,
+the pinned commit. On Windows it enables `core.longpaths` only in that
+disposable clone: the full temporary path can reach 260 characters when
+Git expands `RUNNER~1` during worktree removal. No setting in the input
+repository or the user's configuration changes.
+Each tool gets one warm-up and six timed checkouts,
 rotating order with warm filesystem caches. No standby, daemon or pool.
 Each command creates a fresh detached checkout. The second timer starts
 at the same instant and ends after the first clean tracked-file status.
@@ -330,6 +334,47 @@ timers check the commit, branch, tracked status, both binary diffs, donor
 index bytes, tracked file modes, independent identities, file contents
 and deletion, then remove the worktree and branch. The benchmark reports
 microseconds, not space saved.
+
+### Tracked forks at 2cc6fda
+
+[Release build](https://github.com/chosohq/ketsuen/commit/2cc6fda151f3042295a6d7d47a93bdd4378fc48f6a27012f6e0a5521d6e24c97)
+against [the previous release build](https://github.com/chosohq/ketsuen/commit/18146f5cfbf1ca2005056a54ca3fb879bed1c151ed3ec4fe96b102aee539cc66),
+Blood 0.0.28. Median **creation / through first tracked status**, seconds.
+Compare within each row. The M2 Pro had 12 cores, macOS 26.7.3, Git
+2.51.0 and the Apple SHA-1 backend. Linux had two AMD EPYC vCPUs, Git
+2.56.1 and the x86-64-v3 backend. XFS was a loop volume with reflinks;
+ext4 used ordinary copies.
+
+| Host | Ketsuen | Previous | Sap 0.3.0 | Git patch replay |
+| --- | ---: | ---: | ---: | ---: |
+| M2 Pro, APFS | 1.296 / 1.344 | 16.072 / 22.220 | 0.747 / 7.679 | 7.240 / 7.277 |
+| Linux x64, XFS | 2.418 / 2.478 | 9.249 / 12.318 | — | 5.150 / 5.312 |
+| Linux x64, ext4 | 2.538 / 2.646 | 9.258 / 12.408 | — | 5.470 / 5.574 |
+
+Ketsuen beat the previous build and Git on both timers in all six rounds
+per volume. Sap returned sooner in all six rounds on APFS; Ketsuen was
+faster through status in all six. Status alone took a median 49 ms for
+Ketsuen versus 6.90 s for Sap and 40 ms for Git. This is **not** a 100×
+end-to-end improvement or a prediction for small trees.
+
+<details><summary>Measured pairs in round order (μs, excluding warm-ups)</summary>
+
+```text
+APFS
+Ketsuen  1285773/1333087 1262444/1312018 1142027/1191087 1305416/1354565 1616402/1664645 1492220/1541646
+Previous 13752964/17341756 12887849/16789154 15790012/21893676 16560651/23169384 16353855/22546708 20478484/27724451
+Sap      733856/7443522 733509/7220642 719575/8240772 759865/7622068 796932/7735222 760086/8161050
+Git      6702543/6911475 6994409/7028249 6427089/6462650 7486031/7526209 9209187/9249146 8887299/9062425
+XFS
+Ketsuen  2777801/2844753 2496437/2553118 2280241/2347913 2339655/2402985 2509768/2574619 2109565/2167370
+Previous 9127972/12257494 9071055/12278481 9157686/12192701 10122263/13529316 9840190/12920689 9339964/12356533
+Git      5061918/5113646 5239456/5501902 4801700/5152059 5237147/5471197 5525362/5577133 4943972/4988422
+ext4
+Ketsuen  2410676/2472152 2653941/2740912 2491940/2553219 2614966/2684112 2532735/2695821 2543120/2608536
+Previous 9708468/12783264 8909058/11848288 9174891/12407173 9971768/13261712 9103351/12297388 9341194/12409344
+Git      5386451/5725778 5477201/5517680 5591260/5629531 5150131/5280044 5491269/5881744 5463209/5504119
+```
+</details>
 
 ## Synthetic fixtures
 

@@ -81,6 +81,9 @@ priv fn pulumi_source(repo: Fixture)
     let input = std.sys.Env.var("KETSUEN_PULUMI") ?? fail std.sys.io(.Invalid, "set KETSUEN_PULUMI to the local clone")
     std.sys.write_text("${repo.base}/empty", "")?
     let _ = git(repo, repo.base, ["clone", "-q", "--no-checkout", "--local", "--", input, "source"])?
+    if std.os.target() is .Windows {
+        let _ = git(repo, repo.source, ["config", "--local", "core.longpaths", "true"])?
+    }
     let _ = git(repo, repo.source, ["config", "core.autocrlf", "false"])?
     let _ = git(repo, repo.source, ["checkout", "-q", "--detach", PULUMI_COMMIT])?
     require(git(repo, repo.source, ["rev-parse", "HEAD^{tree}"])?.trim() == PULUMI_TREE, "wrong input tree")?
