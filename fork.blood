@@ -1,0 +1,162 @@
+namespace ketsuen
+
+priv const FORK_USAGE: str = "fork (-b <new-branch> [path] | --detach <path>) [--untracked] [--include <ignored-dir>]... [--print-path]"
+
+priv struct Fork {
+    priv branch: str = ""
+    priv path: str = ""
+    priv untracked: bool = false
+    priv includes: Vec<str> = []
+    priv print_path: bool = false
+}
+
+priv fn parse_fork(move args: Vec<str>) -> Option<Fork> {
+    let plan = Fork {}
+    let detached = false
+    let positional = false
+    let value: view str = ""
+    for word in move args {
+        if word.is_empty() || word.contains("\n") || word.contains("\r") { return .None }
+        if !value.is_empty() {
+            if word.starts_with("-") { return .None }
+            if value == "-b" {
+                plan.branch = move word
+            } else {
+                if !safe_name(word) { return .None }
+                for dir in plan.includes {
+                    if word == dir || std.path.is_under_in(.Posix, word, dir) || std.path.is_under_in(.Posix, dir, word) {
+                        return .None
+                    }
+                }
+                plan.includes.push(move word)
+            }
+            value = ""
+        } else if !positional && word.starts_with("-") {
+            match word {
+                "-b" => {
+                    if detached || !plan.branch.is_empty() { return .None }
+                    value = "-b"
+                },
+                "--detach" | "-d" => {
+                    if detached || !plan.branch.is_empty() { return .None }
+                    detached = true
+                },
+                "--include" => value = "--include",
+                "--untracked" => plan.untracked = true,
+                "--print-path" => plan.print_path = true,
+                "--" => positional = true,
+                _ => return .None,
+            }
+        } else {
+            if !plan.path.is_empty() { return .None }
+            plan.path = move word
+        }
+    }
+    if !value.is_empty() || (plan.branch.is_empty() && (!detached || plan.path.is_empty())) { return .None }
+    .Some(move plan)
+}
+
+priv fn fork_destination(source: Checkout, plan: Fork) -> (str, str)
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    if !plan.branch.is_empty() {
+        if line(source.root, ["check-ref-format", "--branch", plan.branch.clone()])? != plan.branch {
+            fail std.sys.io(.Invalid, "fork needs a literal new branch name")
+        }
+        let check = git_command(source.root, ["show-ref", "--verify", "--quiet", "refs/heads/${plan.branch}"])
+        if exit_code(std.sys.Process.run_status(check)?.status) != 1 {
+            fail std.sys.io(.Exists, "fork needs a new branch: ${plan.branch}")
+        }
+    }
+    let requested = if plan.path.is_empty() {
+        let suffix = plan.branch.replace("/", "-")
+        "${source.root}-$suffix"
+    } else { plan.path.clone() }
+    if std.sys.Fs.exists(requested)? { fail std.sys.io(.Exists, requested) }
+    let dest = std.sys.Fs.resolve(requested)?
+    let flavor = std.path.host_flavor()
+    let parent = std.path.parent_in(flavor, dest) ?? fail std.sys.io(.Invalid, dest)
+    if std.sys.Fs.exists(dest)? || dest.contains("\n") || dest.contains("\r")
+        || std.sys.Fs.lstat(parent)?.kind != .Dir { fail std.sys.io(.Invalid, dest) }
+    let cursor = parent.clone()
+    loop {
+        if same_directory(cursor, source.root)? || same_directory(cursor, source.common)?
+            || same_directory(cursor, source.admin)? {
+            fail std.sys.io(.Invalid, "fork destination must be outside the source and Git directories")
+        }
+        cursor = std.path.parent_in(flavor, cursor) ?? break
+    }
+    (move dest, move parent)
+}
+
+priv fn register_fork(source: Checkout, plan: Fork, dest: str, tree: str, index: str, snapshot: ForkSnapshot)
+    needs { Native, std.os.Libc, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let args: Vec<str> = ["worktree", "add", "--quiet", "--no-checkout", "--lock", "--reason=initializing fork"]
+    if plan.branch.is_empty() { args.push("--detach") }
+    else { args.append_move(["--no-track", "-b", plan.branch.clone()]) }
+    args.append_move(["--", dest.clone(), source.head.clone()])
+    std.sys.Fs.create_dir_mode(dest, 448)?
+    let reserved = std.sys.Fs.lstat(dest)?
+    let result = std.sys.Process.run_status(git_command(source.root, move args))?
+    if exit_code(result.status) != 0 {
+        if (try std.sys.Fs.lstat(dest)) is .Ok(current) && current.file_id() == reserved.file_id() {
+            std.os.rmdir(dest) catch {
+                std.os.Errno { .. } => std.sys.Stdio.eprintln("ketsuen: inspect reserved directory $dest"),
+            }
+        }
+        fail std.sys.io(.Invalid, "git worktree add: ${result.stderr.trim()}")
+    }
+    defer release(source.root, dest, false)
+    errdefer std.sys.Stdio.eprintln("ketsuen: inspect incomplete fork at $dest with git worktree list")
+    let target = inspect(dest)?
+    if reserved.file_id().is_none() || !same_directory(target.root, dest)? || !same_directory(target.common, source.common)?
+        || target.head != source.head || !is_file(at(dest, ".git"))
+        || std.sys.Fs.lstat(dest)?.file_id() != reserved.file_id() || std.sys.Fs.list(dest)?.len() != 1 {
+        fail std.sys.io(.Invalid, "fork registration changed unexpectedly")
+    }
+    let target_index = at(target.admin, "index")
+    let lock = "$target_index.lock"
+    let fd = std.sys.Fs.open(lock, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    defer { if owns_lock(fd, lock) { std.os.unlink_quiet(lock) } }
+    let temp = scratch(target.admin)?
+    defer clear_scratch(temp)
+    let ready = at(temp, "index")
+    let _ = std.sys.Fs.copy_file_with(index, ready, .{ overwrite: .FailIfExists })?
+    publish_tree(tree, dest)?
+    if !owns_lock(fd, lock) || !move_new(ready, target_index) { fail std.sys.io(.Invalid, "cannot install fork index") }
+    if fork_entries(dest)? != snapshot.entries || fork_status(dest)? != snapshot.status {
+        fail std.sys.io(.Invalid, "fork differs from original staged or unstaged state")
+    }
+    for dir in plan.includes { require_ignored(dest, dir)? }
+}
+
+priv fn fork_command(move args: Vec<str>) -> u8
+    needs { Native, std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        std.sys.Stdio.write_out("Usage: git ketsuen $FORK_USAGE\n")?
+        return 0
+    }
+    let .Some(plan) = parse_fork(move args) else { return usage_error(FORK_USAGE) }
+    if redirected() { fail std.sys.io(.Invalid, "unset Git directory and index overrides before fork") }
+    let source = inspect("")?
+    let (dest, parent) = fork_destination(source, plan)?
+    let snapshot = fork_snapshot(source, plan)?
+    let stage = scratch(parent)?
+    defer clear_scratch(stage)
+    let tree = at(stage, "tree")
+    let index = at(stage, "index")
+    std.sys.Fs.create_dir_mode(tree, 448)?
+    let clone = std.sys.Fs.lstat(source.root)?.dev == std.sys.Fs.lstat(stage)?.dev && (probe(stage) ?? false)
+    let files = fork_files(source, snapshot, plan)?
+    copy_fork(source.root, tree, files, clone)?
+    fork_index(source, snapshot, plan, tree, index)?
+    if inspect(source.root)?.head != source.head || fork_snapshot(source, plan)? != snapshot
+        || fork_files(source, snapshot, plan)? != files {
+        fail std.sys.io(.Invalid, "source changed during fork; pause edits, staging and builds and retry")
+    }
+    register_fork(source, plan, dest, tree, index, snapshot)?
+    if plan.print_path { std.sys.Stdio.write_out("$dest\n")? }
+    else { std.sys.Stdio.write_out("Forked $dest at ${source.head}\n")? }
+    0
+}

@@ -1,6 +1,6 @@
 # Ketsuen engineering rules
 
-Run `bash scripts/check` from a clean checkout with Blood 0.0.28 and Git 2.36+
+Run `bash scripts/check` from a clean checkout with Blood 0.0.28 and Git 2.45+
 before handing off a change. On Windows use Git Bash for this script; neither
 the executable nor the integration runner requires a shell. Keep the native
 matrix green. Do not replace a missing platform result with a cross-compile.

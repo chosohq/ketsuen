@@ -44,7 +44,10 @@ priv fn run(dir: str, move args: Vec<str>) -> u8 needs { std.sys.Process } fails
 }
 
 priv fn query(dir: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
-    let cmd = git_command(dir, move args)
+    capture_git(git_command(dir, move args))?
+}
+
+priv fn capture_git(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { std.sys.IoError } {
     let output = std.sys.run_bytes(cmd, 268435456)?
     if output.truncated || exit_code(output.status) != 0 {
         fail std.sys.io(.Invalid, "git ${cmd.args[0]}: ${std.text.from_utf8_lossy(output.stderr).trim()}")

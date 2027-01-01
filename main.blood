@@ -6,6 +6,9 @@ Ketsuen 0.1.0 — independent Git worktrees, shared disk blocks
 Usage: git ketsuen <command> [options]
 
   add [git options] <path> [commit]   Create a worktree; clone unchanged files when possible
+  fork -b <new-branch> [path]         Copy staged and unstaged work at HEAD
+  fork --detach <path>                Copy unfinished work without a branch
+       [--untracked] [--include <ignored-dir>]... [--print-path]
   prepare <standby>                  Build a detached checkout ahead of time
   take <standby> <destination>       Move a prepared checkout into use at current HEAD
   include [--dry-run] <path>         Bring across missing ignored files from .worktreeinclude
@@ -57,12 +60,17 @@ priv fn dispatch() -> u8
         return 0
     }
     match command {
-        "add" | "include" | "doctor" | "prepare" | "take" => {},
+        "add" | "fork" | "include" | "doctor" | "prepare" | "take" => {},
         _ => return passthrough()?,
     }
     let args: Vec<str> = []
     while std.sys.Env.arg_bytes(args.len() + 1) is .Some(word) {
-        let arg = std.bytes.Bytes.into_str(move word) catch { std.Malformed { .. } => return passthrough()? }
+        let arg = std.bytes.Bytes.into_str(move word) catch {
+            std.Malformed { .. } => {
+                if command == "fork" { return usage_error("fork requires UTF-8 arguments") }
+                return passthrough()?
+            },
+        }
         args.push(move arg)
     }
     let stats = std.sys.Env.var("KETSUEN_STATS") == .Some("1")
@@ -71,6 +79,7 @@ priv fn dispatch() -> u8
         "include" => include_command(args, stats)?,
         "prepare" => prepare(args)?,
         "take" => take_ready(args)?,
+        "fork" => fork_command(move args)?,
         "add" => {
             if std.sys.Env.var("KETSUEN_NATIVE") != .Some("1") {
                 if parse_add(move args) is .Some(plan) {

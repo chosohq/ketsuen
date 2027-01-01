@@ -398,6 +398,11 @@ priv fn check() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio 
         defer std.r#test.TempDir.close_quiet(move tmp)
         let repo = Fixture { cli: std.sys.Fs.resolve(binary)?, base: tmp.path(), source: tmp.join("source")? }
         initialize(repo, format)?
+        let fork_dir = std.r#test.TempDir.new_in(root, "fork")?
+        defer std.r#test.TempDir.close_quiet(move fork_dir)
+        let fork = Fixture { cli: std.sys.Fs.resolve(binary)?, base: fork_dir.path(), source: fork_dir.join("source")? }
+        initialize(fork, format)?
+        fork_fixture(fork, args.contains("--require-clone"))?
         if args.contains("--refs") {
             refs_checkout(repo)?
             std.sys.Stdio.write_out("$format: ReFS aligned and partial extents, includes and isolation passed\n")?

@@ -121,6 +121,7 @@ rejects the submission, use the submission ID in the signing log with
 | Content and metadata | [Blob verifier](../blob.blood), [stream workers](../streams.blood) | Check actual staged bytes, modes, identity and stability. A mismatch leaves Git to write the committed file. Never waive a collision rejection. |
 | Index and publication | [Private hints](../stat_cache.blood) and Git | Git serializes the index. Check the Git-written tree, original index and lock identity; stop on a conflict rather than replacing another writer's index. |
 | Local-only files and hooks | [Includes](../include.blood) and Git | Copy only explicit ignored regular files without replacement. Hook failure returns nonzero and preserves the checkout. |
+| [Fork unfinished work](../fork.blood) | Git rebuilds the [private index](../fork_index.blood) from stage-0 object IDs and modes. Blood [copies and compares working bytes](../fork_files.blood) separately. | Check staged changes with intent-to-add hidden, tracked status, source metadata and `HEAD` before registration. Install files and index without replacement. A mismatch stops the fork; never reset it to `HEAD`. |
 
 Use trusted local repositories and a single writer per worktree. Git
 hooks, filters and include patterns are part of that trust boundary.

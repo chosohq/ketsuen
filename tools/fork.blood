@@ -1,0 +1,140 @@
+namespace ketsuen.tools
+
+priv fn fork_diff(repo: Fixture, dir: str, staged: bool) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args: Vec<str> = ["--no-optional-locks", "diff", "--binary", "--no-ext-diff", "--no-textconv"]
+    if staged { args.push("--cached") }
+    git(repo, dir, move args)?
+}
+
+priv fn refuse_fork(repo: Fixture, move args: Vec<str>, dest: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let before = git(repo, repo.source, ["worktree", "list", "--porcelain"])?
+    let result = invoke(repo, repo.source, repo.cli, move args)?
+    require(result.status != .Code { code: 0 } && !std.sys.Fs.exists(dest)?
+        && git(repo, repo.source, ["worktree", "list", "--porcelain"])? == before, "unsafe fork created: $dest")?
+}
+
+priv fn fork_fixture(repo: Fixture, require_clone: bool)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let one = "$src-try-one"
+    let two = "${repo.base}/two 日本語"
+    let three = "${repo.base}/three"
+    let blocked = "${repo.base}/blocked"
+    std.sys.Fs.create_dir("$src/src")?
+    std.sys.write_text("$src/.gitignore", "target/\ncache/\n.env\n")?
+    std.sys.write_text("$src/.worktreeinclude", ".env\n")?
+    for file in ["src/fix", "delete", "staged-delete", "cached", "old", "mode"] {
+        std.sys.write_text("$src/$file", "original\n")?
+    }
+    let large = std.text.repeat("data", 262144)
+    std.sys.write_text("$src/large", large)?
+    if !(std.os.target() is .Windows) {
+        std.sys.Fs.symlink("../large", "$src/src/link")?
+        std.sys.write_text("$src/src/new\nline", "newline")?
+    }
+    commit(repo, "fork base")?
+    let head = git(repo, src, ["rev-parse", "HEAD"])?
+    std.sys.write_text("$src/src/fix", "staged\n")?
+    std.sys.write_text("$src/binary", "staged\0binary")?
+    let _ = git(repo, src, ["add", "src/fix", "binary"])?
+    let _ = git(repo, src, ["rm", "-q", "staged-delete"])?
+    let _ = git(repo, src, ["rm", "-q", "--cached", "cached"])?
+    let _ = git(repo, src, ["mv", "old", "new"])?
+    std.sys.write_text("$src/src/fix", "edited\n")?
+    std.sys.write_text("$src/binary", "edited\0binary")?
+    std.sys.Fs.remove("$src/delete")?
+    std.sys.write_text("$src/untracked", "local")?
+    std.sys.write_text("$src/.env", "not selected")?
+    std.sys.Fs.make_dir_all("$src/target/deep")?
+    std.sys.Fs.create_dir("$src/cache")?
+    std.sys.write_text("$src/target/deep/build", "object")?
+    std.sys.write_text("$src/cache/ignored", "asset")?
+    if !(std.os.target() is .Windows) {
+        let fd = std.sys.Fs.open("$src/mode", .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 493)?
+        std.sys.Fs.symlink("deep/build", "$src/target/link")?
+    }
+    let staged = fork_diff(repo, src, true)?
+    let unstaged = fork_diff(repo, src, false)?
+    let original = std.sys.Fs.read("$src/.git/index")?
+    let created = success(invoke(repo, "$src/src", repo.cli, ["fork", "-b", "try/one", "--print-path"])?)?
+    require(std.sys.Fs.resolve(created.stdout.trim())? == std.sys.Fs.resolve(one)?, "wrong inferred fork path")?
+    let _ = cli(repo, ["fork", "-b", "try/two", "../two 日本語", "--untracked", "--include", "target", "--include", "cache"])?
+    let _ = cli(repo, ["fork", "--detach", "../three"])?
+    let copies = [one.clone(), two.clone(), three.clone()]
+    for dir in copies {
+        require(git(repo, dir, ["rev-parse", "HEAD"])? == head, "wrong fork commit")?
+        require(fork_diff(repo, dir, true)? == staged && fork_diff(repo, dir, false)? == unstaged, "fork changed a diff")?
+        require(std.sys.Fs.read_text("$dir/src/fix")? == "edited\n" && std.sys.Fs.read_text("$dir/binary")? == "edited\0binary",
+            "working bytes missing")?
+        require(!std.sys.Fs.exists("$dir/delete")? && !std.sys.Fs.exists("$dir/staged-delete")?
+            && !std.sys.Fs.exists("$dir/.env")?, "deleted or ignored file leaked")?
+        require(std.sys.Fs.lstat("$dir/large")?.file_id() != std.sys.Fs.lstat("$src/large")?.file_id(), "source hard link")?
+        require(std.sys.Fs.exists("$dir/untracked")? == (dir == two) && std.sys.Fs.exists("$dir/cached")? == (dir == two)
+            && std.sys.Fs.exists("$dir/target")? == (dir == two) && std.sys.Fs.exists("$dir/cache")? == (dir == two), "selection mismatch")?
+        if !(std.os.target() is .Windows) {
+            require(std.sys.Fs.read_link("$dir/src/link")? == "../large" && std.sys.Fs.lstat("$dir/mode")?.mode & 64 != 0,
+                "lost link or mode")?
+        }
+    }
+    require(git(repo, one, ["branch", "--show-current"])?.trim() == "try/one"
+        && git(repo, two, ["branch", "--show-current"])?.trim() == "try/two"
+        && git(repo, three, ["branch", "--show-current"])?.is_empty(), "wrong fork branch")?
+    require(std.sys.Fs.read_text("$two/target/deep/build")? == "object" && std.sys.Fs.read_text("$two/cache/ignored")? == "asset",
+        "missing ignored build")?
+    if require_clone && std.os.target() is .Linux {
+        let extents = success(invoke(repo, one, "filefrag", ["-v", "large"])?)?
+        require(extents.stdout.contains("shared"), "fork did not share extents")?
+    }
+    require(std.sys.Fs.read("$src/.git/index")? == original, "fork rewrote donor index")?
+    overwrite("$one/large", "EDIT")?
+    std.sys.write_text("$one/src/fix", "independent")?
+    let _ = git(repo, one, ["add", "src/fix"])?
+    let _ = git(repo, one, ["commit", "-qm", "independent fork"])?
+    let untouched = [src.clone(), two, three]
+    for dir in untouched {
+        require(git(repo, dir, ["rev-parse", "HEAD"])? == head && std.sys.Fs.read_text("$dir/large")? == large
+            && fork_diff(repo, dir, true)? == staged && fork_diff(repo, dir, false)? == unstaged, "fork changed sibling")?
+    }
+    refuse_fork(repo, ["fork", "-b", "try/one", "../blocked"], blocked)?
+    refuse_fork(repo, ["fork", "-d", "../blocked", "--include", "src"], blocked)?
+    refuse_fork(repo, ["fork", "-d", "nested"], "$src/nested")?
+    refuse_fork(repo, ["fork", "-d", ".git/bad"], "$src/.git/bad")?
+    let _ = git(repo, src, ["config", "hook.example.event", "post-checkout"])?
+    let _ = git(repo, src, ["config", "hook.example.command", "false"])?
+    refuse_fork(repo, ["fork", "-d", "../blocked"], blocked)?
+    let _ = git(repo, src, ["config", "--remove-section", "hook.example"])?
+    let existing = invoke(repo, src, repo.cli, ["fork", "-b", "must-not-exist", "../three"])?
+    require(existing.status != .Code { code: 0 } && git(repo, src, ["branch", "--list", "must-not-exist"])?.is_empty(),
+        "occupied destination created a branch")?
+    std.sys.Fs.create_dir("$src/target/deep/.git")?
+    refuse_fork(repo, ["fork", "-d", "../blocked", "--include", "target"], blocked)?
+    std.sys.Fs.remove_tree("$src/target/deep/.git")?
+    let _ = git(repo, src, ["add", "-f", "target/deep/build"])?
+    refuse_fork(repo, ["fork", "-d", "../blocked", "--include", "target"], blocked)?
+    let _ = git(repo, src, ["reset", "-q", "--", "target/deep/build"])?
+    if !(std.os.target() is .Windows) {
+        std.sys.Fs.symlink("deep", "$src/target/alias")?
+        refuse_fork(repo, ["fork", "-d", "../blocked", "--include", "target/alias"], blocked)?
+        std.sys.Fs.remove("$src/target/alias")?
+        std.sys.Fs.symlink("../.env", "$src/target/escape")?
+        refuse_fork(repo, ["fork", "-d", "../blocked", "--include", "target"], blocked)?
+        std.sys.Fs.remove("$src/target/escape")?
+    }
+    let _ = git(repo, src, ["add", "-N", "untracked"])?
+    refuse_fork(repo, ["fork", "-b", "bad-intent", "../blocked"], blocked)?
+    require(git(repo, src, ["branch", "--list", "bad-intent"])?.is_empty(), "intent-to-add created a branch")?
+    let _ = git(repo, src, ["reset", "-q", "--", "untracked"])?
+    let _ = git(repo, src, ["update-index", "--skip-worktree", "large"])?
+    refuse_fork(repo, ["fork", "-d", "../blocked"], blocked)?
+    let _ = git(repo, src, ["update-index", "--no-skip-worktree", "large"])?
+    let staged_tree = git(repo, src, ["write-tree"])?.trim()
+    let _ = git(repo, src, ["read-tree", "-i", "-m", "HEAD", staged_tree, "try/one"])?
+    require(!git(repo, src, ["ls-files", "--unmerged"])?.is_empty(), "expected conflict entries")?
+    refuse_fork(repo, ["fork", "-d", "../blocked"], blocked)?
+    for dir in copies { let _ = git(repo, src, ["worktree", "remove", "--force", dir.clone()])? }
+    std.sys.Stdio.write_out("fork: staged and unstaged diffs, selections, isolation and refusals passed\n")?
+}

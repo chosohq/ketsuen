@@ -27,12 +27,16 @@ priv enum Rule {
     StagedRepair,
     WindowsExtent,
     GroupOnly,
+    ForkOptions,
+    ForkEntry,
+    ForkLink,
 }
 
-priv const RULES: [Rule; 25] = [
+priv const RULES: [Rule; 28] = [
     .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
     .Workers, .Run, .ArmWorkers, .CheckedBlob, .VectorBlocks, .TargetPlan, .IndexMatch,
     .CpuTarget, .NativeReturn, .StreamWidth, .AppleWidth, .StagedRepair, .WindowsExtent, .GroupOnly,
+    .ForkOptions, .ForkEntry, .ForkLink,
 ]
 
 priv fn Rule.id(rule: Rule) -> str {
@@ -62,6 +66,9 @@ priv fn Rule.id(rule: Rule) -> str {
         .StagedRepair => "K23",
         .WindowsExtent => "K24",
         .GroupOnly => "K25",
+        .ForkOptions => "K26",
+        .ForkEntry => "K27",
+        .ForkLink => "K28",
     }
 }
 
@@ -92,6 +99,9 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .StagedRepair => 12,
         .WindowsExtent => 18,
         .GroupOnly => 16,
+        .ForkOptions => 18,
+        .ForkEntry => 20,
+        .ForkLink => 12,
     }
 }
 
@@ -122,6 +132,9 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .StagedRepair => n == 1 || (n >= 3 && n < 6),
         .WindowsExtent => (n >= 2 && n < 8) || (n >= 13 && n < 17),
         .GroupOnly => n == 0,
+        .ForkOptions => n < 5,
+        .ForkEntry => n % 10 < 3,
+        .ForkLink => n < 4,
     }
 }
 
@@ -243,6 +256,33 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
             let target = std.text.repeat("0", 40)
             group_only("H $mode $oid $stage\t$name", "H 100644 $target 0\ta", 51)
         },
+        .ForkOptions => {
+            let args: Vec<Vec<str>> = [
+                ["-b", "try/one"], ["-b", "b", "../out", "--untracked"], ["-d", "../out", "--include", "target"],
+                ["--detach", "--print-path", "--", "-path"], ["--include", "a", "-b", "b", "--include", "b"],
+                [], ["../out"], ["--detach"], ["-b"], ["-b", "b", "-d", "p"], ["--detach", "-b", "b"],
+                ["-b", "b", "p", "HEAD"], ["-d", "p", "--include"], ["-d", "p", "--include", ".git"],
+                ["-b", "a", "-b", "b"], ["-d", "p", "--include", "a", "--include", "a/b"],
+                ["-d", "p", "--include", "../outside"], ["-b", "b", "--force"],
+            ]
+            let words = args.take(n) catch { NotFound { .. } => return false }
+            parse_fork(move words).is_some()
+        },
+        .ForkEntry => {
+            let modes = ["H 100644", "H 100755", "H 120000", "H 160000", "H 040000",
+                "S 100644", "h 100644", "M 100644", "H 100644", "H 100644"]
+            let width = if n < 10 { 40u64 } else { 64u64 }
+            let oid = std.text.repeat("f", width)
+            let stage = if n % 10 == 8 { "1" } else { "0" }
+            let path = if n % 10 == 9 { "../unsafe" } else { "dir/name" }
+            let row = "${modes[n % 10]} $oid $stage\t$path"
+            fork_entry(row, width).is_some()
+        },
+        .ForkLink => {
+            let targets = ["file", "./file", "../lib/file", "lib/file", "../..", "/tmp/file",
+                "../../file", "../.git/config", "lib/../file", "C:/file", "dir\\file", ""]
+            link_target("cache/bin/tool", targets[n], "cache").is_some()
+        },
     }
 }
 
@@ -352,7 +392,7 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 25
+        assert proved == 28
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
 }

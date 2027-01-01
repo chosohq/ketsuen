@@ -24,6 +24,63 @@ verifies files during creation, not on the next `git status`. See the
 [release measurements](docs/benchmark.md) for both command time and time
 through the first clean status.
 
+### Fork unfinished work
+
+Use `add` for a clean checkout. Use `fork` to try multiple approaches to
+an unfinished change. **Pause edits, staging and builds** until all the
+commands finish. Run each one from your original worktree:
+
+```sh
+git ketsuen fork -b try/one
+git ketsuen fork -b try/two
+git ketsuen fork -b try/three
+```
+
+Each new branch starts at the same `HEAD`. Even if you staged part of a
+file and kept editing, the copies start with the same `git diff --cached`
+and `git diff`. You can edit, stage and commit independently. Ketsuen
+doesn't change the original files or index, stash changes or create a
+commit. Git history and refs are shared; a merge or rebase in progress
+stays in the original.
+
+From a worktree named `project`, `try/one` creates `../project-try-one`,
+even when invoked in a subdirectory. Slashes in branch names become
+hyphens in the folder name. Pass a path to choose another location, or
+use `--detach` (`-d`) with a path for a copy without a branch:
+
+```sh
+git ketsuen fork -b try/four ../four --include target
+git ketsuen fork --detach ../scratch --untracked --print-path
+```
+
+- By default only tracked work comes along. `fork` never applies
+  `.worktreeinclude` automatically. **Check for secrets** before opting in.
+- `--untracked` also copies the files listed by
+  `git ls-files --others --exclude-standard`. They stay untracked.
+  This includes files left on disk by `git rm --cached`.
+- Each `--include` selects a literal ignored directory relative to the
+  worktree root, not a glob. Both worktrees must ignore the directory
+  itself (`target/`, not just `target/*`). Selections must not overlap or
+  contain tracked files. Git may discard ignored files on worktree removal.
+- Choose a **new** path with an existing parent outside the source and
+  Git directories. Use the same clone-capable volume for shared blocks.
+  Where cloning isn't available, `fork` copies bytes, never hard links.
+  `--print-path` prints only the resulting absolute path on success.
+
+`fork` needs Git 2.45+ with `--no-lazy-fetch`, a committed `HEAD` and
+an unlocked index. It stops on conflicts, intent-to-add, skip-worktree or
+assume-unchanged flags, sparse checkouts, submodules, checkout filters,
+`post-checkout` hooks, unsafe or non-UTF-8 paths, nested repositories
+in selected directories and special files. Unix links must point directly
+within the worktree; a target left out of the copy can leave a dangling
+link. Inside an ignored directory, links must resolve within that selection.
+Windows symlinks and junctions aren't copied.
+
+Each command takes a separate snapshot. Wait for a successful exit before
+using the result. A failed fork never falls back to a clean checkout. If
+Git registration already started, inspect `git worktree list --porcelain`,
+the branch and the destination [before retrying](docs/production.md#checkout-design-and-failure-boundaries).
+
 ### Optional standby
 
 For a large repository or the next agent session, move the expensive part
@@ -58,7 +115,9 @@ Download your platform's archive from a successful
 [Production build](https://github.com/chosohq/ketsuen/actions/workflows/production.yml).
 Verify it against `SHA256SUMS` and the workflow summary before extraction.
 See the [build and verification guide](docs/production.md) for checks,
-supported environments and limitations. PR builds are for testing.
+supported environments and limitations. The production Mac executable
+requires [Developer ID signing and Apple notarization](docs/production.md#apple-signing-setup).
+PR builds are for testing and don't use Apple credentials.
 Extract the archive (including the `.tar.gz` on Unix) and put `git-ketsuen`
 or `git-ketsuen.exe` on `PATH`. Check `git ketsuen --version` from a terminal.
 Git discovers the executable by its `git-` prefix. No Blood runtime is needed.
@@ -71,7 +130,8 @@ glibc, not musl. CPU portability doesn't imply compatibility with older
 system libraries.
 
 To build from source, install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
-and its native build prerequisites. Git 2.36 or newer is recommended.
+and its native build prerequisites. Use Git 2.45+ for `fork` and the test
+suite; the managed `add` path supports Git 2.36+.
 The executable, libraries, tests and benchmark driver are written in Blood.
 Platform bindings handle filesystem operations and the Linux x64 CPU probe.
 Git is a runtime dependency.

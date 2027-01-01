@@ -44,8 +44,11 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K23 | [Staging repair](../clone.blood) | File, directory, symlink or other crossed with 0, 1 or 2 links | 13 | 12 |
 | K24 | [ReFS extent prefix](../clone.blood) | 4 and 64 KiB alignment at nine sizes including empty, partial, exact and 4 GiB boundaries | 19 | 18 |
 | K25 | [APFS discard-only sibling](../seed.blood) | Same or different mode, stage, path and object ID for two regular SHA-1 entries | 17 | 16 |
+| K26 | [Fork arguments](../fork.blood) | 18 vectors including branch, detached, `--`, missing and conflicting flags, unsafe and overlapping includes | 19 | 18 |
+| K27 | [Fork index admission](../fork_index.blood) | Two object widths × ten entries covering regular and executable files, links, gitlinks, flags, stages and traversal | 21 | 20 |
+| K28 | [Relative fork links](../fork_files.blood) | 12 lexical targets including sibling traversal within a selection, escape, absolute paths and Git metadata | 13 | 12 |
 
-The 25 graphs cover **394 states and 369 edges**. They prove the stated
+The 28 graphs cover **447 states and 419 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -182,6 +185,18 @@ does not run `post-checkout` or include local files, `take` refuses a stale or d
 standby or an occupied destination, and a successful move uses fresh
 includes, runs the hook and consumes the standby once. K07 models the
 admission decision, not Git's status reporting or atomicity of the move.
+
+The [fork fixture](../tools/fork.blood) creates two branch worktrees and
+one detached worktree from the same unfinished change. It compares both
+binary diffs against Git, including staged then edited files, a rename,
+staged and unstaged deletion and `git rm --cached`. It checks the original
+index byte for byte, tests untracked and ignored selections separately
+from `.worktreeinclude`, commits in one copy and rechecks the others.
+Clone-required Linux runs also check shared extents. Negative cases
+include occupied branches and paths, nested repositories, tracked files
+inside ignored directories, escaping links on Unix, intent-to-add,
+skip-worktree and unmerged entries. K26–K28 model argument, entry and
+link decisions, not filesystem identity or atomic publication.
 
 The [Pulumi runner](../tools/pulumi.blood) separately checks every measured
 checkout against an isolated reference: commit, index tree, clean tracked
