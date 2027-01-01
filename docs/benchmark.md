@@ -216,6 +216,21 @@ creation. Then the harness checks the index tree, commit, file modes,
 bytes and distinct source/destination file identities before removal.
 This is a latency comparison, not a disk-space benchmark.
 
+### Windows ARM64 worker sweep
+
+Use `--benchmark --pulumi --workers` on a volume where `doctor` reports
+no cloning. The same runner times `git -c checkout.workers=N ketsuen add`
+for 2, 4, 6, 8, 12 and 16 workers. It rotates each count through all six
+positions. Only the excluded warm-up enables `GIT_TRACE_PERFORMANCE` to
+check that Git actually started the requested number of workers. No setting
+is persisted. Keep this separate from the default-vs-competitor comparison.
+
+Git [splits by file count](https://github.com/git-for-windows/git/blob/v2.56.1.windows.2/parallel-checkout.c#L467-L505),
+not bytes. For this tree, four contiguous groups of equal file counts
+contain about 764, 129, 79 and 222 MiB. More workers can reduce the longest
+queue, but each one also costs another process and may contend for IO.
+Compare worker counts within a single run, not across runner generations.
+
 ## Synthetic fixtures
 
 Build the release executable with `bash scripts/check`. For an optional

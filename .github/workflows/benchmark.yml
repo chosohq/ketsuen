@@ -98,22 +98,33 @@ jobs:
           if-no-files-found: error
 
   windows:
-    name: Pulumi on Windows ${{ matrix.arch }}
+    name: ${{ matrix.name }}
     needs: windows-build
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-2025
+          - name: Pulumi on Windows amd64
+            runner: windows-2025
             arch: amd64
             host: X64
             machine: 0x8664
-          - runner: windows-11-arm
+            timeout: 40
+          - name: Pulumi on Windows arm64
+            runner: windows-11-arm
             arch: arm64
             host: Arm64
             machine: 0xaa64
+            timeout: 40
+          - name: Checkout workers on Windows arm64
+            runner: windows-11-arm
+            arch: arm64
+            host: Arm64
+            machine: 0xaa64
+            timeout: 65
+            sweep: true
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -138,8 +149,8 @@ jobs:
           New-Item -ItemType Directory -Path $env:KETSUEN_TEST_DIR
           Get-Volume -DriveLetter $env:KETSUEN_TEST_DIR[0] | Format-List DriveLetter,FileSystem,AllocationUnitSize
           Get-CimInstance Win32_Processor | Format-List Name,NumberOfLogicalProcessors
-          git --version
+          git version --build-options
           git init -q "$env:KETSUEN_PULUMI"
           git -C "$env:KETSUEN_PULUMI" fetch -q --depth=1 https://github.com/pulumi/docs.git 430261138aa08539cd598b9269bfe8f82fd49b78
           git -C "$env:KETSUEN_PULUMI" update-ref --no-deref HEAD FETCH_HEAD
-          .\runner.exe --benchmark --pulumi
+          .\runner.exe --benchmark --pulumi ${{ matrix.sweep && '--workers' || '' }}

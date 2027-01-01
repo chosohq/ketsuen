@@ -6,7 +6,8 @@ priv struct Fixture {
     priv source: str
 }
 
-priv fn invoke(repo: Fixture, dir: str, program: str, move args: Vec<str>, git_verify: bool = false) -> std.sys.Output
+priv fn invoke(repo: Fixture, dir: str, program: str, move args: Vec<str>, git_verify: bool = false,
+    trace_checkout: bool = false) -> std.sys.Output
     needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     cmd.args = move args
@@ -25,6 +26,7 @@ priv fn invoke(repo: Fixture, dir: str, program: str, move args: Vec<str>, git_v
         env.push("SAP_PROFILE=1")
     }
     if git_verify { env.push("KETSUEN_VERIFY_GIT=1") }
+    if trace_checkout { env.push("GIT_TRACE_PERFORMANCE=1") }
     env.push("SAP_NO_POOL=1")
     env.push("SAP_TRACE=1")
     cmd.env = .Some(move env)

@@ -31,9 +31,13 @@ priv fn time_add(repo: Fixture, program: str, names: str, round: u64) -> (u64, u
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let dest = "${repo.base}/review"
     let action = if program == "sap" { "new" } else { "add" }
-    let args: Vec<str> = [program.clone(), action, "--detach", "../review", "HEAD"]
+    let sweep = program.starts_with("workers-")
+    let args: Vec<str> = if sweep {
+        ["-c", "checkout.workers=${program[8..]}", "ketsuen"]
+    } else { [program.clone()] }
+    args.append_move([action, "--detach", "../review", "HEAD"])
     let start = std.perf.now_ns()
-    let output = success(invoke(repo, repo.source, "git", move args)?)?
+    let output = success(invoke(repo, repo.source, "git", move args, false, sweep && round == 0)?)?
     let elapsed = (std.perf.now_ns() - start) / 1000
     let status = git(repo, dest, ["status", "--porcelain", "--untracked-files=no"])?
     let ready = (std.perf.now_ns() - start) / 1000
@@ -41,7 +45,16 @@ priv fn time_add(repo: Fixture, program: str, names: str, round: u64) -> (u64, u
     if round == 0 || (std.sys.Env.var("KETSUEN_PROFILE") == .Some("1") && (program == "ketsuen" || program == "sap")) {
         std.sys.Stdio.write_out(output.stderr)?
     }
-    if program == "ketsuen" && std.os.target() is .Windows {
+    if sweep {
+        require(output.stderr.contains("\"workers\":0") && !output.stderr.contains("falling back"), output.stderr)?
+        if round == 0 {
+            let workers: u64 = 0
+            for line in output.stderr.lines() {
+                if line.contains("git command:") && line.contains("checkout--worker") { workers += 1 }
+            }
+            require(workers == (std.num.parse_u64(program[8..]) ?? 0), "unexpected checkout worker count: $workers")?
+        }
+    } else if program == "ketsuen" && std.os.target() is .Windows {
         require(output.stderr.contains("\"tracked\":") && !output.stderr.contains("falling back"), output.stderr)?
     } else if program == "ketsuen" {
         require(output.stderr.contains("\"stat_cache\":true") && !output.stderr.contains("falling back"), output.stderr)?
@@ -66,9 +79,15 @@ priv fn pulumi(repo: Fixture)
     let names = git(repo, repo.source, ["ls-files", "-z"])?
     let diagnosis = cli(repo, ["doctor", "--json"])?
     std.sys.Stdio.write_out(diagnosis.stdout)?
-    let programs: Vec<str> = ["worktree", "coworktree", "ketsuen"]
-    if std.sys.which("git-sap", .BinaryOnly).is_some() { programs.push("sap") }
-    if std.sys.which("git-ketsuen-start", .BinaryOnly).is_some() { programs.push("ketsuen-start") }
+    let programs: Vec<str> = []
+    if std.os.args().contains("--workers") {
+        require(diagnosis.stdout.contains("\"clone\":false"), "checkout worker sweep needs a non-cloning volume")?
+        for n in [2u64, 4u64, 6u64, 8u64, 12u64, 16u64] { programs.push("workers-$n") }
+    } else {
+        programs.append_move(["worktree", "coworktree", "ketsuen"])
+        if std.sys.which("git-sap", .BinaryOnly).is_some() { programs.push("sap") }
+        if std.sys.which("git-ketsuen-start", .BinaryOnly).is_some() { programs.push("ketsuen-start") }
+    }
     let samples = Vec.filled<Vec<u64>>(programs.len(), [])
     let totals = Vec.filled<Vec<u64>>(programs.len(), [])
     for round in 0..7 {
