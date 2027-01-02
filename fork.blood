@@ -122,12 +122,15 @@ priv fn register_fork(source: Checkout, plan: Fork, dest: str, tree: str, index:
     let fd = std.sys.Fs.open(lock, .CreateNew)?
     defer std.sys.Fs.close_quiet(move fd)
     defer { if owns_lock(fd, lock) { std.os.unlink_quiet(lock) } }
-    let temp = scratch(target.admin)?
-    defer clear_scratch(temp)
-    let ready = at(temp, "index")
-    copy_fork_index(index, ready, std.sys.Fs.lstat(index)?)?
     publish_tree(tree, dest)?
-    if !owns_lock(fd, lock) || !move_new(ready, target_index) { fail std.sys.io(.Invalid, "cannot install fork index") }
+    if !owns_lock(fd, lock) { fail std.sys.io(.Invalid, "lost fork index lock") }
+    if !move_new(index, target_index) {
+        let temp = scratch(target.admin)?
+        defer clear_scratch(temp)
+        let ready = at(temp, "index")
+        copy_fork_index(index, ready, std.sys.Fs.lstat(index)?)?
+        if !owns_lock(fd, lock) || !move_new(ready, target_index) { fail std.sys.io(.Invalid, "cannot install fork index") }
+    }
     let (entries, status) = all { fork_entries(dest)?, fork_status(dest)? }
     if entries != snapshot.entries || status != expected {
         fail std.sys.io(.Invalid, "fork differs from original staged or unstaged state")
@@ -146,7 +149,11 @@ priv fn fork_command(move args: Vec<str>) -> u8
     if redirected() { fail std.sys.io(.Invalid, "unset Git directory and index overrides before fork") }
     let last = if std.sys.Env.var("KETSUEN_PROFILE") == .Some("1") { std.perf.now_ns() } else { 0u64 }
     let source = inspect("")?
-    let ((dest, parent), snapshot) = all { fork_destination(source, plan)?, fork_snapshot(source, plan)? }
+    let ((dest, parent), snapshot, text) = all {
+        fork_destination(source, plan)?,
+        fork_snapshot(source, plan)?,
+        fork_attributes(source)?,
+    }
     profile_step(mut last, "fork inventory")
     let stage = scratch(parent)?
     defer clear_scratch(stage)
@@ -157,24 +164,13 @@ priv fn fork_command(move args: Vec<str>) -> u8
     let clone = same_volume && (probe(stage) ?? false)
     let cache_root = fork_cache_root()
     let (prepared, _, before, working) = all {
-        stage_fork(source, snapshot, plan, tree, index, same_volume, clone, last != 0, cache_root)?,
+        stage_fork(source, snapshot, plan, tree, index, text, same_volume, clone, last != 0, cache_root)?,
         fork_blobs(source, snapshot)?,
         capture_git(fork_git(source.root, staged_args(source.head)))?,
         fork_status(source.root)?,
     }
     profile_step(mut last, "fork files and Git reads (parallel total)")
-    let expected = scope {
-        let check = fork { recheck_fork(source, snapshot, plan, prepared, working)? }
-        let result = {
-            errdefer std.tasks.Task.cancel(move check)
-            fork_index(source, snapshot, plan, tree, index, prepared, before, working)?
-        }
-        std.tasks.Task.join(move check)?
-        result
-    }
-    if fork_source_index(source)? != snapshot.index {
-        fail std.sys.io(.Invalid, "source index changed during fork")
-    }
+    let expected = validate_fork(source, snapshot, plan, tree, index, prepared, before, working, text)?
     profile_step(mut last, "fork private index and source recheck")
     register_fork(source, plan, dest, tree, index, snapshot, expected)?
     profile_step(mut last, "fork publish")
@@ -182,6 +178,24 @@ priv fn fork_command(move args: Vec<str>) -> u8
     if plan.print_path { std.sys.Stdio.write_out("$dest\n")? }
     else { std.sys.Stdio.write_out("Forked $dest at ${source.head}\n")? }
     0
+}
+
+priv fn validate_fork(source: Checkout, snapshot: ForkSnapshot, plan: Fork, tree: str, index: str,
+    prepared: ForkStage, before: str, working: str, text: Option<str>) -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let expected = scope {
+        let check = fork { recheck_fork(source, snapshot, plan, prepared, working)? }
+        let result = {
+            errdefer std.tasks.Task.cancel(move check)
+            fork_index(source, snapshot, plan, tree, index, prepared, before, working, text)?
+        }
+        std.tasks.Task.join(move check)?
+        result
+    }
+    if fork_source_index(source)? != snapshot.index {
+        fail std.sys.io(.Invalid, "source index changed during fork")
+    }
+    expected
 }
 
 priv fn recheck_fork(source: Checkout, snapshot: ForkSnapshot, plan: Fork, stage: ForkStage, working: str)

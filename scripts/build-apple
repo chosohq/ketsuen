@@ -20,12 +20,14 @@ mkdir "$stage/source" "$stage/app"
 tar -xzf "$archive" -C "$stage/source" --strip-components=1 "blood-$rev/std"
 cp apple/workspace.blood "$stage/source/"
 cp apple/sha1_blocks.blood "$stage/source/std/crypto/"
+cp apple/tasks_io.blood "$stage/source/std/"
 export BLOOD_CPU=apple-m1
 (
   cd "$stage/source"
   blood build --std-store "$stage/store"
 )
 cp ./*.blood package.lock blood-lint.json "$stage/app/"
+cp apple/workers.blood "$stage/app/"
 cp -R pkg testdata "$stage/app/"
 cp apple/sha1dc_backend.blood apple/apple_tests.blood "$stage/app/pkg/sha1dc/"
 cd "$stage/app"

@@ -134,13 +134,20 @@ On Windows, Git supplies all stat information.
 
 For repeated Apple Silicon SHA-1 forks, [the stream cache](../fork_cache.blood)
 is a local optimization, not a prepared worktree. It applies to directory
-batches with 128 to 1,000,000 eligible files across the snapshot. On the
-first run, check the **staged** bytes normally. Record a witness only when
-the checked file and source share the same full data stream. Save after
+batches with 128 to 1,000,000 eligible files across the snapshot. For
+uncached files of at least 96 KiB, workers can start checking the donor
+against the staged blob before the directory clone finishes. They open
+without following links, bind the descriptor to the scanned identity and
+length, and require unchanged metadata, generation and stream ID across
+the read. The donor does not yet need a second reference at this step.
+Only the **new clone** passing the full sharing checks below can use that
+result. Otherwise read the staged clone directly. An unconfirmed early
+read supplies neither a stat hint nor a reusable cache record. Save after
 successful registration and verification, never into the source index.
 
-On another run the ordered paths, staged IDs, LF policy, modes, device,
-inode, sizes and nanosecond timestamps must match the snapshot digest.
+For a prior run's result the ordered paths, staged IDs, LF policy, modes,
+device, inode, sizes and nanosecond timestamps must match the snapshot
+digest. For both early reads and prior runs,
 Darwin `getattrlist` must report the same nonzero generation for the
 **same donor** and the same nonzero clone ID on both files. Both must
 report full sharing and at least two references. A generation of zero

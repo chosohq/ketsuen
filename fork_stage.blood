@@ -3,7 +3,6 @@ namespace ketsuen
 priv struct ForkStage {
     priv files: Vec<ForkFile>
     priv tracked: u64
-    priv text: Option<str>
     priv pending: std.bytes.Bytes
     priv cache: ForkCache
 }
@@ -99,9 +98,9 @@ priv fn fork_hints(source: Checkout, snapshot: ForkSnapshot, tree: str, index: s
     pending
 }
 
-priv fn fork_attributes(source: Checkout, snapshot: ForkSnapshot, same_volume: bool) -> Option<str>
-    needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
-    if !same_volume || std.os.target() is .Windows || snapshot.entries.len() < 8192 { return .None }
+priv fn fork_attributes(source: Checkout) -> Option<str>
+    needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    if std.os.target() is .Windows || index_entries(source.admin) < 96 { return .None }
     let (ok, unsupported, text) = all {
         compatible(source.root)?,
         capture_git(fork_git(source.root, ["ls-files", "-z", "--",
@@ -113,23 +112,44 @@ priv fn fork_attributes(source: Checkout, snapshot: ForkSnapshot, same_volume: b
     .Some(move text)
 }
 
+priv fn stage_fork_streams(root: str, tree: str, seeds: Vec<Seed>, proofs: Vec<ForkProof>)
+    -> Vec<Option<std.sys.CStat>> needs { Verifier, Native, std.os.Libc, std.sys.Fs, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let ((batches, rows), _) = all {
+        stage_pipeline(root, tree, seeds, false, proofs)?,
+        read_fork_streams(root, seeds, proofs),
+    }
+    let remaining: Vec<u64> = []
+    for group in batches {
+        for i in group.first..group.end {
+            if rows[i].is_none() && check_ahead(proofs[i]) { remaining.push(i) }
+        }
+    }
+    let results = std.tasks.par_map_dynamic(remaining.view_of(), 8) { i =>
+        let file = seeds[i]
+        file.batched = true
+        let buffer = std.bytes.Bytes.new()
+        verify_fork_member(root, tree, file, proofs[i], mut buffer)
+    }
+    for i in 0..remaining.len() { rows[remaining[i]] = results[i] }
+    move rows
+}
+
 priv fn stage_fork(source: Checkout, snapshot: ForkSnapshot, plan: Fork, tree: str, index: str,
-    same_volume: bool, clone: bool, profile: bool, cache_root: str) -> ForkStage
-    needs { Verifier, Native, std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks }
+    text: Option<str>, same_volume: bool, clone: bool, profile: bool, cache_root: str) -> ForkStage
+    needs { Verifier, Native, std.os.Libc, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError } {
     let last = if profile { std.perf.now_ns() } else { 0u64 }
-    let (inventory, text) = all {
-        fork_files(source, snapshot, plan)?,
-        fork_attributes(source, snapshot, same_volume)?,
-    }
-    let (files, tracked) = move inventory
+    let (files, tracked) = fork_files(source, snapshot, plan)?
     let done = Vec.filled(files.len(), false)
-    let seeds: Vec<Seed> = if (clone || std.os.target() is .Linux) && text is .Some(lf) {
+    let seeds: Vec<Seed> = if same_volume && (clone || std.os.target() is .Linux) && text is .Some(lf) {
         fork_seeds(source, snapshot, tree, files, tracked, lf, clone)?
     } else { [] }
     let cache = fork_cache(cache_root, source, files, tracked, seeds)
     profile_step(mut last, "fork paths and candidates")
-    let staged = if std.os.target() is .MacOs && !seeds.is_empty() && source.head.len() == 40 {
+    let staged = if !cache.proofs.is_empty() {
+        stage_fork_streams(source.root, tree, seeds, cache.proofs)?
+    } else if std.os.target() is .MacOs && !seeds.is_empty() && source.head.len() == 40 {
         let (_, rows) = stage_pipeline(source.root, tree, seeds, false, cache.proofs)?
         move rows
     } else {
@@ -139,13 +159,17 @@ priv fn stage_fork(source: Checkout, snapshot: ForkSnapshot, plan: Fork, tree: s
     profile_step(mut last, "fork stage and verify")
     if profile && !cache.proofs.is_empty() {
         let reused = 0u64
+        let ahead = 0u64
         for i in 0..cache.proofs.len() {
-            if reused_stream(cache.proofs[i]) { reused += 1 }
+            if reused_stream(cache.proofs[i]) {
+                if check_ahead(cache.proofs[i]) { ahead += 1 } else { reused += 1 }
+            }
         }
         std.sys.Stdio.eprintln("ketsuen: fork streams reused=$reused")
+        std.sys.Stdio.eprintln("ketsuen: fork streams checked ahead=$ahead")
     }
     let pending = fork_hints(source, snapshot, tree, index, files, tracked, seeds, staged, mut done, profile)?
     copy_fork(source.root, tree, files, clone, done)?
     profile_step(mut last, "fork hints and remaining copies")
-    ForkStage { files: move files, tracked, text: move text, pending: move pending, cache: move cache }
+    ForkStage { files: move files, tracked, pending: move pending, cache: move cache }
 }

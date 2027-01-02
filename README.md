@@ -71,8 +71,9 @@ On large compatible Linux and macOS worktrees, `fork` verifies private
 copies against their staged blobs so Git can skip rereading clean files
 on the first status. [Measure both creation and first status](docs/benchmark.md#fork-on-pulumi).
 
-On Apple Silicon, a first SHA-1 fork can also save verification results
-for repeated APFS directory clones. A repeat still checks the new copy
+On Apple Silicon, a SHA-1 fork can start verifying large files while APFS
+clones directories and save confirmed results for later forks.
+Each fork still checks the new copy
 and the original against the [same verified data stream](docs/production.md#checkout-design-and-failure-boundaries).
 The cache holds no file contents or names. Remove `fork-*` under
 `~/Library/Caches/ketsuen` (or `$XDG_CACHE_HOME/ketsuen` when configured)
@@ -172,7 +173,8 @@ the runtime selected v3. Neither the binary nor the CPU probe needs Bash.
 On Apple Silicon, the default build requires Blood's ARM SHA-1 instructions
 with collision detection. Blood 0.0.28 keeps its block operation private,
 so the script builds a temporary standard library from the checksum-pinned
-Blood sources with a [small public wrapper](apple/sha1_blocks.blood).
+Blood sources with adapters for [SHA-1 blocks](apple/sha1_blocks.blood)
+and [bounded I/O workers](apple/tasks_io.blood).
 It does not change your installed compiler or libraries. Set
 `KETSUEN_BLOOD_SOURCE` to the matching local source archive to avoid the
 download. A direct `blood --frozen build --release -o git-ketsuen` uses

@@ -33,13 +33,15 @@ priv enum Rule {
     ForkCandidate,
     ForkStream,
     StreamRecord,
+    SourceRead,
+    SourceStream,
 }
 
-priv const RULES: [Rule; 31] = [
+priv const RULES: [Rule; 33] = [
     .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
     .Workers, .Run, .ArmWorkers, .CheckedBlob, .VectorBlocks, .TargetPlan, .IndexMatch,
     .CpuTarget, .NativeReturn, .StreamWidth, .AppleWidth, .StagedRepair, .WindowsExtent, .GroupOnly,
-    .ForkOptions, .ForkEntry, .ForkLink, .ForkCandidate, .ForkStream, .StreamRecord,
+    .ForkOptions, .ForkEntry, .ForkLink, .ForkCandidate, .ForkStream, .StreamRecord, .SourceRead, .SourceStream,
 ]
 
 priv fn Rule.id(rule: Rule) -> str {
@@ -75,6 +77,8 @@ priv fn Rule.id(rule: Rule) -> str {
         .ForkCandidate => "K29",
         .ForkStream => "K30",
         .StreamRecord => "K31",
+        .SourceRead => "K32",
+        .SourceStream => "K33",
     }
 }
 
@@ -111,6 +115,8 @@ priv fn Rule.cases(rule: Rule) -> u64 {
         .ForkCandidate => 16,
         .ForkStream => 64,
         .StreamRecord => 15,
+        .SourceRead => 16,
+        .SourceStream => 15,
     }
 }
 
@@ -147,6 +153,8 @@ priv fn Rule.expected(rule: Rule, n: u64) -> bool {
         .ForkCandidate => n == 15,
         .ForkStream => n == 0,
         .StreamRecord => n == 0,
+        .SourceRead => n == 15,
+        .SourceStream => n == 0 || n == 12 || n == 13,
     }
 }
 
@@ -305,10 +313,12 @@ priv fn Rule.observe(rule: Rule, n: u64) -> bool {
             stream_matches(saved, donor, copy)
         },
         .StreamRecord => stream_record_case(n),
+        .SourceRead => checked_source(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0),
+        .SourceStream => stream_record_case(n, false),
     }
 }
 
-priv fn stream_record_case(change: u64) -> bool {
+priv fn stream_record_case(change: u64, shared: bool = true) -> bool {
     let data = std.bytes.Bytes.new()
     data.push_bytes([0u8; 60])
     data.put_u32_le(0, 60)
@@ -337,7 +347,7 @@ priv fn stream_record_case(change: u64) -> bool {
         14 => data.push_byte(0),
         _ => {},
     }
-    full_stream(data.view_of(), 2, 0x100000001) == .Some(StreamId { generation: 3, data: 0x200000002 })
+    full_stream(data.view_of(), 2, 0x100000001, shared) == .Some(StreamId { generation: 3, data: 0x200000002 })
 }
 
 priv fn index_case(change: u64, width: u64) -> bool {
@@ -446,9 +456,24 @@ test "proof: exhaust the Ketsuen policy inventory" {
             prove(rule)
             proved += 1
         }
-        assert proved == 31
+        assert proved == 33
         std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
     }
+}
+
+test "a read ahead is neither a cache hit nor evidence for an unconfirmed clone" {
+    let proof = ForkProof { device: 2, inode: 9, size: 98304 }
+    assert waiting_for_stream(proof)
+    proof.stream.store(97, .Relaxed)
+    proof.generation.store(3, .Relaxed)
+    proof.checked.store(true, .Release)
+    assert !waiting_for_stream(proof)
+    let data = std.bytes.Bytes.new()
+    assert !append_stream(proof, mut data)
+    assert std.bytes.eq(data.view_of(), [0u8; 12])
+    proof.reused.store(true, .Relaxed)
+    assert append_stream(proof, mut data)
+    assert std.bytes.load_u32_be(data.view_of(), 12) == 3 && std.bytes.load_u64_be(data.view_of(), 16) == 97
 }
 
 test "a truncated, corrupted or foreign stream cache is not evidence" {

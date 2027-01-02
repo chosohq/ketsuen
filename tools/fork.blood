@@ -85,6 +85,31 @@ priv fn stream_fork_fixture(repo: Fixture)
     let blocked = cli(repo, ["fork", "-d", "../copy"])?
     require(!blocked.stderr.contains("fork streams reused=") && std.sys.Fs.read_link(cache)? == "missing"
         && !std.sys.Fs.exists("$dir/missing")?, "followed cache symlink")?
+    let _ = git(repo, src, ["worktree", "remove", "--force", "../copy"])?
+    std.sys.Fs.remove(cache)?
+    let large = std.text.repeat("checked\n", 16384)
+    std.sys.Fs.make_dir_all("$src/wide/inner")?
+    for i in 0..8 { std.sys.write_text("$src/wide/inner/$i", large)? }
+    let _ = git(repo, src, ["add", "wide"])?
+    let dirty = "$src/wide/inner/1"
+    let time = std.sys.Fs.lstat(dirty)?.modified
+    overwrite(dirty, "changed")?
+    std.sys.Fs.set_times_nofollow(dirty, .Omit, .At { value: time })?
+    let before = std.sys.Fs.read("$src/.git/index")?
+    let fresh = cli(repo, ["fork", "-d", "../copy"])?
+    require(fresh.stderr.contains("fork streams reused=0\n") && fresh.stderr.contains("fork streams checked ahead=7\n")
+        && std.sys.Fs.read_text("$dest/wide/inner/1")?.starts_with("changed")
+        && fork_diff(repo, src, true)? == fork_diff(repo, dest, true)?
+        && fork_diff(repo, src, false)? == fork_diff(repo, dest, false)?, fresh.stderr)?
+    let _ = git(repo, src, ["worktree", "remove", "--force", "../copy"])?
+    let again = cli(repo, ["fork", "-d", "../copy"])?
+    require(again.stderr.contains("fork streams reused=142\n") && again.stderr.contains("fork streams checked ahead=0\n")
+        && std.sys.Fs.read("$src/.git/index")? == before && fork_diff(repo, src, false)? == fork_diff(repo, dest, false)?,
+        again.stderr)?
+    overwrite("$dest/wide/inner/2", "changed")?
+    require(std.sys.Fs.read_text("$src/wide/inner/2")? == large
+        && git(repo, dest, ["diff", "--name-only"])?.contains("wide/inner/2"), "checked clone hid an independent edit")?
+    std.sys.Stdio.write_out("fork: checked shared streams, same-size dirty sibling and independent edit passed\n")?
     std.sys.Stdio.write_out("fork: APFS stream reuse, restored time, staged changes, corrupt file and symlink passed\n")?
 }
 

@@ -309,6 +309,7 @@ is required: ordinary worktree creation doesn't reproduce a dirty index.
 ```sh
 blood --frozen run -- --benchmark --fork
 blood --frozen run -- --benchmark --fork --extras
+blood --frozen run -- --benchmark --fork --series
 ```
 
 The [Blood runner](../tools/fork_benchmark.blood) stages `README.md` and a
@@ -326,7 +327,16 @@ under `node_modules`. It passes `--untracked --include node_modules`
 and omits the Git control, which doesn't copy those files. No pool or
 standby is used. Run each selection independently.
 
-Discard round zero. Rotate the order for six measured rounds. Both timers
+For `--series`, run all six rounds, alternating Ketsuen and Sap when Sap
+is installed. Clear only the disposable fixture's Ketsuen verification
+cache before each series. Time `fork -b try/one`, `try/two` and
+`try/three` from the original worktree without intervening status,
+verification or cleanup. Report each return time and the whole interval.
+Verify the three worktrees after the last command. This measures an empty
+verification cache, not cold operating-system caches.
+
+For the single-command comparisons, report round zero separately and
+rotate the order for six measured rounds. Both timers
 start immediately before creation. The second ends after
 `git status --porcelain --untracked-files=no`. For the cost of status
 alone subtract within each row, **then** take the median. Outside both

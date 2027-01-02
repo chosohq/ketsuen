@@ -1,0 +1,5 @@
+namespace std.tasks
+
+pub fn io_workers<T: std.Portable>(width: u64, worker: |u64| -> T from {}) -> Vec<T> {
+    provide { std.tasks.Tasks = std.rt.OffPoolTasks } { for_n_bounded(width, 32, worker) }
+}

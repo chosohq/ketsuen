@@ -9,7 +9,7 @@ priv fn worth_cloning(size: u64, nested: bool) -> bool {
 }
 
 priv fn stream_blob(fd: std.os.Fd, size: u64, lf: bool, mut buffer: std.bytes.Bytes, update: [u8] -> ())
-    -> bool needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    -> bool needs { std.os.Libc } fails { std.os.Errno } {
     buffer.clear()
     buffer.push_str("blob ")
     buffer.push_u64(size)
@@ -19,11 +19,7 @@ priv fn stream_blob(fd: std.os.Fd, size: u64, lf: bool, mut buffer: std.bytes.By
     while left > 0 {
         buffer.clear()
         let limit = std.num.min(left, 262144u64)
-        let n = if std.os.target() is .MacOs {
-            std.sys.Fs.read_some_max(fd, mut buffer, limit) ?? return false
-        } else {
-            buffer.read_from_fd_upto(fd, limit)?
-        }
+        let n = buffer.read_from_fd_upto(fd, limit)?
         if n == 0 || !unchanged_text(lf, buffer.view_of()) { return false }
         update(buffer.view_of())
         left -= n
@@ -37,7 +33,7 @@ priv fn matches_checked(result: Option<[u8; 20]>, expected: [u8]) -> bool {
 }
 
 priv fn check_blob(fd: std.os.Fd, file: Seed, size: u64, mut buffer: std.bytes.Bytes)
-    -> bool needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno } {
+    -> bool needs { std.os.Libc } fails { std.os.Errno } {
     let oid = [0u8; 32]
     let width = std.enc.hex_decode(file.oid, mut oid) ?? return false
     if width == 32 {

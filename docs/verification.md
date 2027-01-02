@@ -50,8 +50,10 @@ required for **each** rule. Test counts do not contribute to the numerator.
 | K29 | [Fork verification candidates](../fork_stage.blood) | All combinations of regular file, regular index mode, single link and matching executable bit | 17 | 16 |
 | K30 | [Repeated fork streams](../fork_cache.blood) | All combinations of zero saved ID or generation, changed donor generation or stream, zero copy generation and different copy stream | 65 | 64 |
 | K31 | [Darwin stream records](../clone.blood) | One complete record and 14 perturbations of size, masks, device, inode, generation, clone ID, sharing flags and references | 16 | 15 |
+| K32 | [Read-ahead descriptor](../fork_cache.blood) | All combinations of regular file, single link, matching device/inode and matching size | 17 | 16 |
+| K33 | [Pre-clone stream records](../clone.blood) | Same records as K31; sharing and reference count may be absent before cloning, but not when admitting the copy | 16 | 15 |
 
-The 31 graphs cover **545 states and 514 edges**. They prove the stated
+The 33 graphs cover **578 states and 545 edges**. They prove the stated
 decisions over these finite domains, not all possible strings, filesystems,
 Git versions, interruptions or interactions with other processes. K03 assumes
 Git supplies hexadecimal object IDs. The policy does not prove the digest
@@ -133,13 +135,16 @@ a zero-allocation and zero-buffer-copy budget.
 ### Apple Silicon
 
 The [Apple build](../scripts/build-apple) stages Blood 0.0.28's standard
-library and one [wrapper](../apple/sha1_blocks.blood) in a temporary
+library and two small Blood adapters in a temporary
 directory. It verifies the source archive before extraction, then uses
 [Blood's documented `--std-store` build](https://github.com/anomalyco/blood/blob/v0.0.28/docs/compiler-workflow.md#measure).
-The wrapper calls the same `sha1_compress_hw` as `std.crypto.Sha1` with
+The [block adapter](../apple/sha1_blocks.blood) calls the same `sha1_compress_hw` as `std.crypto.Sha1` with
 five state words and a whole number of blocks. No application intrinsics,
 external digest library, compiler change or installed SDK edits are needed.
 The stock library and the independently fetched package remain usable.
+The [I/O adapter](../apple/tasks_io.blood) runs the bounded directory
+and file queue on Blood's blocking pool while the ordinary pool checks
+large streams. Both finish before the private index receives stat hints.
 
 The [consecutive verifier](../apple/sha1dc_backend.blood) screens a
 512-byte group in parallel using the existing detector, not eight separate
@@ -209,7 +214,10 @@ skip-worktree and unmerged entries. The Apple SHA-1 fixture separately
 requires actual stream reuse on the second fork, invalidation after a
 same-size edit with restored mtime and after staging it, and safe fallback
 on corrupt content or a dangling cache symlink. The runner confines the
-cache to each temporary fixture. K26–K31 model argument, entry, link,
+cache to each temporary fixture. A second group stages eight large files
+and changes one without changing its size or mtime. Only seven can use
+the early read. The next fork must reuse those seven and the 135 clean
+siblings, and Git must see a same-size edit in the copy. K26–K33 model argument, entry, link,
 candidate and stream decisions, not APFS semantics or atomic publication.
 
 The [Pulumi runner](../tools/pulumi.blood) separately checks every measured

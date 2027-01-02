@@ -6,7 +6,9 @@ priv const FORK_LIMIT: u64 = 1000000
 priv struct ForkProof {
     priv device: u64
     priv inode: u64
+    priv size: u64
     priv saved: Option<StreamId> = .None
+    priv checked: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
     priv stream: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
     priv generation: std.sync.Atomic<u32> = std.sync.Atomic.new(0u32)
     priv reused: std.sync.Atomic<bool> = std.sync.Atomic.new(false)
@@ -72,7 +74,7 @@ priv fn fork_cache(root: str, source: Checkout, files: Vec<ForkFile>, tracked: u
         data.push_u64_be(info.len)
         data.push_u64_be(info.modified.ns.to_u64())
         data.push_u64_be(info.changed.ns.to_u64())
-        cache.proofs.push(ForkProof { device: info.dev, inode: info.inode })
+        cache.proofs.push(ForkProof { device: info.dev, inode: info.inode, size: info.len })
     }
     if cache.proofs.len() != seeds.len() { return .{} }
     cache.key = std.crypto.sha256(data.view_of())
@@ -106,9 +108,60 @@ priv fn stream_matches(saved: StreamId, donor: StreamId, copy: StreamId) -> bool
     saved.data != 0 && saved.generation != 0 && donor == saved && copy.data == donor.data && copy.generation != 0
 }
 
+priv fn check_ahead(proof: ForkProof) -> bool {
+    proof.size >= 98304 && proof.saved.is_none()
+}
+
+priv fn checked_source(regular: bool, independent: bool, identity: bool, size: bool) -> bool {
+    regular && independent && identity && size
+}
+
+priv fn read_fork_stream(root: str, file: Seed, proof: ForkProof, mut buffer: std.bytes.Bytes)
+    needs { Native, std.os.Libc } {
+    defer proof.checked.store(true, .Release)
+    let path = at(root, file.name)
+    let fd = std.os.open(path, NOFOLLOW_ANY | std.os.O_NONBLOCK, 0) ?? return
+    defer std.os.close_quiet(move fd)
+    let info = std.sys.stat_meta(fd.fstat() ?? return)
+    if !checked_source(info.kind == .File, info.nlink == 1, info.dev == proof.device && info.inode == proof.inode,
+        info.len == proof.size) { return }
+    let before = apple_stream(path, info.dev, info.inode, false, false) ?? return
+    if !(check_blob(fd, file, info.len, mut buffer) ?? false)
+        || apple_stream(path, info.dev, info.inode, false, false) != .Some(before)
+        || std.sys.stat_meta(fd.fstat() ?? return) != info { return }
+    proof.stream.store(before.data, .Relaxed)
+    proof.generation.store(before.generation, .Relaxed)
+}
+
+priv fn read_fork_streams(root: str, files: Vec<Seed>, proofs: Vec<ForkProof>)
+    needs { Native, std.os.Libc, std.tasks.Tasks } {
+    let order: Vec<(u64, u64)> = []
+    for i in 0..proofs.len() {
+        if check_ahead(proofs[i]) { order.push((proofs[i].size, i)) }
+    }
+    if order.is_empty() { return }
+    order.sort_unstable_by({ a, b => b.0.cmp(a.0) })
+    let cursor = std.sync.Atomic.new(0u64)
+    let width = std.num.min(16u64, stream_workers(std.tasks.Tasks.width(), files.len(), std.os.nofile_soft_limit(), true))
+    let _ = std.tasks.for_n_bounded(std.num.min(width, order.len()), 16) { _ =>
+        let buffer = std.bytes.Bytes.with_capacity(262144)
+        loop {
+            let next = cursor.fetch_add(1, .Relaxed)
+            if next >= order.len() { break }
+            let i = order[next].1
+            read_fork_stream(root, files[i], proofs[i], mut buffer)
+        }
+    }
+}
+
+priv fn waiting_for_stream(proof: ForkProof) -> bool {
+    check_ahead(proof) && !proof.checked.load(.Acquire)
+}
+
 priv fn reuse_fork_stream(root: str, path: str, file: Seed, proof: ForkProof) -> Option<std.sys.CStat> from {}
     needs { Native, std.os.Libc } {
-    let saved = proof.saved ?? return .None
+    let saved = proof.saved ?? StreamId { generation: proof.generation.load(.Relaxed), data: proof.stream.load(.Relaxed) }
+    if saved.generation == 0 || saved.data == 0 { return .None }
     let raw = std.os.lstat(path) ?? return .None
     let info = std.sys.stat_meta(raw)
     if info.dev != proof.device || info.inode == proof.inode || info.kind != .File || info.nlink != 1
@@ -139,6 +192,10 @@ priv fn append_stream(proof: ForkProof, mut data: std.bytes.Bytes) -> bool {
     if reused_stream(proof) && proof.saved is .Some(saved) {
         data.push_u32_be(saved.generation)
         data.push_u64_be(saved.data)
+        return false
+    }
+    if check_ahead(proof) && !reused_stream(proof) {
+        data.push_bytes([0u8; 12])
         return false
     }
     let stream = proof.stream.load(.Relaxed)
