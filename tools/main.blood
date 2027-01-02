@@ -1,0 +1,462 @@
+namespace ketsuen.tools
+
+priv struct Fixture {
+    priv cli: str
+    priv base: str
+    priv source: str
+}
+
+priv fn invoke(repo: Fixture, dir: str, program: str, move args: Vec<str>, git_verify: bool = false,
+    trace_checkout: bool = false) -> std.sys.Output
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.cwd = dir.clone()
+    let env: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        if !key.starts_with("GIT_") && !key.starts_with("KETSUEN_") && !key.starts_with("SAP_")
+            && key != "XDG_CACHE_HOME" {
+            env.push("$key=$value")
+        }
+    }
+    env.push("GIT_CONFIG_GLOBAL=${repo.base}/empty")
+    env.push("XDG_CACHE_HOME=${repo.base}")
+    env.push("GIT_CONFIG_NOSYSTEM=1")
+    env.push("KETSUEN_STATS=1")
+    if std.sys.Env.var("KETSUEN_PROFILE") == .Some("1") {
+        env.push("KETSUEN_PROFILE=1")
+        env.push("SAP_PROFILE=1")
+    }
+    if git_verify { env.push("KETSUEN_VERIFY_GIT=1") }
+    if trace_checkout { env.push("GIT_TRACE_PERFORMANCE=1") }
+    env.push("SAP_NO_POOL=1")
+    env.push("SAP_TRACE=1")
+    cmd.env = .Some(move env)
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn success(move result: std.sys.Output) -> std.sys.Output needs { std.sys.Stdio }
+    fails { std.sys.IoError } {
+    if result.status != (.Code { code: 0 }) {
+        std.sys.Stdio.eprintln("${result.stderr}\n${result.stdout}")
+        fail std.sys.io(.Invalid, "unexpected exit: ${result.status}")
+    }
+    result
+}
+
+priv fn git(repo: Fixture, dir: str, move args: Vec<str>) -> str
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let result = success(invoke(repo, dir, "git", move args)?)?
+    move result.stdout
+}
+
+priv fn cli(repo: Fixture, move args: Vec<str>) -> std.sys.Output
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    success(invoke(repo, repo.source, repo.cli, move args)?)?
+}
+
+priv fn require(condition: bool, description: str) fails { std.sys.IoError } {
+    if !condition { fail std.sys.io(.Invalid, description) }
+}
+
+priv fn initialize(repo: Fixture, format: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.write_text("${repo.base}/empty", "")?
+    let _ = git(repo, repo.base, ["init", "-q", "-b", "main", "--object-format=$format", "source"])?
+    require(git(repo, repo.source, ["rev-parse", "--show-object-format"])?.trim() == format, "wrong Git object format")?
+    let _ = git(repo, repo.source, ["config", "core.autocrlf", "false"])?
+    let _ = git(repo, repo.source, ["config", "user.name", "Ketsuen fixture"])?
+    let _ = git(repo, repo.source, ["config", "user.email", "fixture@example.invalid"])?
+}
+
+priv fn commit(repo: Fixture, message: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let _ = git(repo, repo.source, ["add", "-A"])?
+    let _ = git(repo, repo.source, ["commit", "-qm", message.clone()])?
+}
+
+priv fn overwrite(path: str, value: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .WriteOnlyNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, value)?
+}
+
+priv fn siblings(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dest = "${repo.base}/checked"
+    let parents = ["files", "files-a", "files/deep"]
+    for parent in parents {
+        std.sys.Fs.make_dir_all("$src/$parent")?
+        for i in 0..45 { std.sys.write_text("$src/$parent/日本語-$i", "$parent $i\n")? }
+    }
+    commit(repo, "adjacent sibling runs")?
+    for parent in parents { overwrite("$src/$parent/日本語-25", "DIRTY")? }
+    let result = cli(repo, ["add", "--detach", "../checked"])?
+    require(result.stderr.contains("\"batched\":132,") && result.stderr.contains("\"stat_cache\":true"),
+        "incomplete APFS runs: ${result.stderr}")?
+    for parent in parents {
+        for i in 0..45 {
+            require(std.sys.Fs.read_text("$dest/$parent/日本語-$i")? == "$parent $i\n", "wrong sibling: $parent $i")?
+        }
+    }
+    require(git(repo, dest, ["status", "--porcelain"])?.is_empty(), "dirty APFS checkout")?
+    let _ = cli(repo, ["remove", "../checked"])?
+}
+
+priv fn stream_fixture(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dest = "${repo.base}/streams"
+    let sizes = [0u64, 1, 55, 57, 63, 64, 65, 65537, 131060, 131071, 131072, 131073, 350000]
+    let large = [262130u64, 262143, 262144, 262145, 350000]
+    let data = std.text.repeat("abcdefghijklmn\n", 24000)
+    std.sys.Fs.create_dir("$src/files")?
+    std.sys.Fs.write_atomic("$src/.gitattributes", "*.md text eol=lf\n")?
+    for i in 0..272 {
+        let n = if i < 52 { sizes[i % sizes.len()] } else if i < 52 + large.len() { large[i - 52] } else { i }
+        std.sys.Fs.write_atomic("$src/files/$i.md", "$i ${data[..n]}")?
+    }
+    std.sys.Fs.write_atomic("$src/files/empty", "")?
+    commit(repo, "uneven streams")?
+    let original = std.sys.Fs.read("$src/.git/index")?
+    let added = cli(repo, ["add", "--detach", "../streams", "HEAD"])?
+    require(added.stderr.contains("\"stat_cache\":true") && !added.stderr.contains("falling back"), added.stderr)?
+    if std.sys.Env.var("KETSUEN_TEST_V3") is .Some(selected) {
+        if git(repo, src, ["rev-parse", "--show-object-format"])?.trim() == "sha1" {
+            require(added.stderr.contains("v3 selected=$selected"), added.stderr)?
+        } else {
+            require(!added.stderr.contains("v3 selected="), "SHA-256 went through the SHA-1 selector")?
+        }
+    }
+    if std.os.target() is .MacOs {
+        if std.sys.Env.var("KETSUEN_TEST_APPLE") == .Some("1") {
+            let sha1 = git(repo, src, ["rev-parse", "--show-object-format"])?.trim() == "sha1"
+            require(added.stderr.contains("consecutive SHA-1=true") == sha1, added.stderr)?
+        }
+        require(added.stderr.contains("\"tracked\":274,"), "incomplete directory checkout: ${added.stderr}")?
+    } else {
+        require(added.stderr.contains("\"tracked\":272,"), "incomplete Linux checkout: ${added.stderr}")?
+    }
+    require(git(repo, dest, ["rev-parse", "ORIG_HEAD"])? == git(repo, src, ["rev-parse", "HEAD"])?, "missing ORIG_HEAD")?
+    require(git(repo, dest, ["status", "--porcelain"])?.is_empty(), "dirty streamed checkout")?
+    require(git(repo, dest, ["write-tree"])? == git(repo, src, ["rev-parse", "HEAD^{tree}"])?, "wrong streamed index")?
+    for i in 0..272 {
+        require(std.sys.Fs.read("$dest/files/$i.md")? == std.sys.Fs.read("$src/files/$i.md")?, "wrong stream $i")?
+    }
+    overwrite("$dest/files/12.md", "zz")?
+    require(git(repo, dest, ["status", "--porcelain"])?.trim() == "M files/12.md", "streamed edit invisible")?
+    let _ = cli(repo, ["remove", "-f", "../streams"])?
+    overwrite("$src/files/12.md", "xx")?
+    overwrite("$src/files/25.md", "\r\n")?
+    let _ = cli(repo, ["add", "--detach", "../streams", "HEAD"])?
+    for i in [12u64, 25u64] {
+        require(std.sys.Fs.read_text("$dest/files/$i.md")? == "$i ${data[..350000]}", "invalid stream $i accepted")?
+    }
+    require(std.sys.Fs.read("$src/.git/index")? == original, "streaming updated the donor index")?
+    let _ = cli(repo, ["remove", "../streams"])?
+    if std.os.target() is .MacOs || std.os.target() is .Linux {
+        let _ = git(repo, src, ["add", "files/12.md"])?
+        let staged = std.sys.Fs.read("$src/.git/index")?
+        let _ = cli(repo, ["add", "--detach", "../streams", "HEAD"])?
+        require(std.sys.Fs.read_text("$dest/files/12.md")? == "12 ${data[..350000]}", "provisional index edit leaked")?
+        require(std.sys.Fs.read("$src/.git/index")? == staged, "donor index changed after plan mismatch")?
+        let _ = cli(repo, ["remove", "../streams"])?
+    }
+}
+
+priv fn exercise(repo: Fixture, require_clone: bool)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dest = "${repo.base}/feature 日本語"
+    let blob = std.text.repeat("isolation\n", 131072)
+    std.sys.write_text("$src/large", blob)?
+    std.sys.write_text("$src/large-copy", blob)?
+    std.sys.write_text("$src/change", "original")?
+    std.sys.write_text("$src/.gitignore", ".env\ncache/\nother.local\n")?
+    std.sys.write_text("$src/.worktreeinclude", ".env\ncache/\nnot-ignored\n")?
+    std.sys.write_text("$src/.gitattributes", "win text eol=crlf\n*.md text eol=lf\nkeyword ident\n")?
+    std.sys.write_text("$src/win", "hello\n")?
+    std.sys.write_text("$src/keyword", "$$Id$$\n")?
+    std.sys.Fs.make_dir_all("$src/dir/sub")?
+    std.sys.Fs.make_dir_all("$src/group/deep")?
+    std.sys.Fs.make_dir_all("$src/group/deep-a")?
+    std.sys.write_text("$src/group/deep-a/only", "prefix ordering\n")?
+    std.sys.Fs.make_dir_all("$src/mixed")?
+    for i in 0..5 {
+        std.sys.write_text("$src/group/deep/file-$i", "group $i\n")?
+        std.sys.write_text("$src/mixed/file-$i", "mixed $i\n")?
+    }
+    std.sys.write_text("$src/group/root", "root\n")?
+    std.sys.write_text("$src/dir/sub/clean.md", "normal\n")?
+    std.sys.write_text("$src/dir/sub/edited.md", "before\n")?
+    std.sys.write_text("$src/dir/sub/cr.md", "first\nsecond\n")?
+    std.sys.write_text("$src/empty", "")?
+    if !(std.os.target() is .Windows) {
+        std.sys.Fs.symlink("large", "$src/link")?
+        std.sys.write_text("$src/a\nb", "newline")?
+        let script = "$src/dir/exec"
+        std.sys.write_text(script, "executable\n")?
+        let fd = std.sys.Fs.open(script, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.set_file_mode(fd, 493)?
+    }
+    commit(repo, "original")?
+    std.sys.write_text("$src/change", "committed")?
+    commit(repo, "change")?
+    std.sys.write_text("$src/change", "modified!")?
+    std.sys.write_text("$src/dir/sub/edited.md", "altered")?
+    std.sys.write_text("$src/dir/sub/cr.md", "first\r\nsecond\r\n")?
+    std.sys.write_text("$src/group/deep/file-2", "DIRTY 2\n")?
+    std.sys.write_text("$src/mixed/private", "must stay local")?
+    if !(std.os.target() is .Windows) { std.sys.Fs.symlink("private", "$src/mixed/alias")? }
+    overwrite("$src/large-copy", "different")?
+    std.sys.write_text("$src/.env", "local-only")?
+    std.sys.write_text("$src/other.local", "not opted in")?
+    std.sys.write_text("$src/not-ignored", "not ignored")?
+    std.sys.Fs.make_dir_all("$src/cache/nested")?
+    std.sys.write_text("$src/cache/nested/lib", blob)?
+    let diagnosis = cli(repo, ["doctor", "--json"])?
+    std.sys.Stdio.write_out(diagnosis.stdout)?
+    if require_clone { require(diagnosis.stdout.contains("\"clone\":true"), "clone probe failed")? }
+    let index_before = std.sys.Fs.read("$src/.git/index")?
+    let added = cli(repo, ["add", "-q", "-b", "topic", "--lock", "--reason", "keep me", "../feature 日本語"])?
+    require(git(repo, src, ["rev-parse", "--show-object-format"])? == git(repo, dest, ["rev-parse", "--show-object-format"])?,
+        "checkout changed object format")?
+    require(index_before == std.sys.Fs.read("$src/.git/index")?, "source index changed")?
+    std.sys.Stdio.write_out(added.stderr)?
+    require(added.stderr.contains("\"included\":2"), "ignored entries were not included")?
+    if require_clone {
+        require(!added.stderr.contains("\"tracked\":0") && added.stderr.contains("\"copied\":0"), "clone path not used")?
+        if !(std.os.target() is .Windows) {
+            require(added.stderr.contains("\"stat_cache\":true"), "private index fast path was not used")?
+        }
+        if std.os.target() is .MacOs {
+            require(!added.stderr.contains("\"batched\":0"), "APFS directory clone path not used")?
+            require(added.stderr.contains("\"batched\":8,"), "nested batch missed prefix siblings or kept dirty files")?
+        }
+        if std.os.target() is .Linux {
+            let extents = success(invoke(repo, dest, "filefrag", ["-v", "large"])?)?
+            require(extents.stdout.contains("shared"), "no shared extent in tracked file")?
+        }
+    }
+    require(std.sys.Fs.read_text("$dest/change")? == "committed", "dirty source leaked")?
+    require(std.sys.Fs.read_text("$dest/group/deep/file-2")? == "group 2\n", "dirty directory member leaked")?
+    require(!std.sys.Fs.exists("$dest/mixed/private")? && !std.sys.Fs.exists("$dest/mixed/alias")?, "extra directory content leaked")?
+    require(std.sys.Fs.read_text("$dest/large-copy")? == blob, "duplicate blob reused a dirty source")?
+    require(std.sys.Fs.read_text("$dest/win")? == "hello\r\n", "checkout conversion lost")?
+    require(std.sys.Fs.read_text("$dest/keyword")?.starts_with("$$Id: "), "ident expansion lost")?
+    require(std.sys.Fs.read_text("$dest/dir/sub/clean.md")? == "normal\n", "clean LF text changed")?
+    require(std.sys.Fs.read_text("$dest/dir/sub/edited.md")? == "before\n", "same-size LF edit leaked")?
+    require(std.sys.Fs.read_text("$dest/dir/sub/cr.md")? == "first\nsecond\n", "dirty CRLF bytes leaked")?
+    require(std.sys.Fs.lstat("$dest/empty")?.len == 0, "missing empty file")?
+    if !(std.os.target() is .Windows) {
+        require(std.sys.Fs.read_link("$dest/link")? == "large", "link target changed")?
+        require(std.sys.Fs.read_text("$dest/a\nb")? == "newline", "newline path lost")?
+        require(std.sys.Fs.lstat("$dest/dir/exec")?.mode & 64 != 0, "lost executable mode")?
+    }
+    require(git(repo, dest, ["write-tree"])? == git(repo, src, ["rev-parse", "HEAD^{tree}"])?, "index differs from commit")?
+    let _ = git(repo, dest, ["fsck", "--no-dangling"])?
+    require(std.sys.Fs.read_text("$dest/.env")? == "local-only", "missing ignored file")?
+    require(!std.sys.Fs.exists("$dest/not-ignored")? && !std.sys.Fs.exists("$dest/other.local")?, "extra file included")?
+    require(git(repo, dest, ["status", "--porcelain"])?.is_empty(), "dirty checkout")?
+    let listing = git(repo, src, ["worktree", "list", "--porcelain", "-z"])?
+    require(listing.contains("locked keep me") && cli(repo, ["list", "--porcelain", "-z"])?.stdout == listing, "worktree list or lock mismatch")?
+    require(git(repo, dest, ["rev-parse", "ORIG_HEAD"])? == git(repo, src, ["rev-parse", "HEAD"])?, "wrong ORIG_HEAD")?
+    overwrite("$dest/large", "changed")?
+    require(git(repo, dest, ["status", "--porcelain", "--untracked-files=no"])?.trim() == "M large", "missed a same-size edit")?
+    require(std.sys.Fs.read_text("$dest/large-copy")? == blob, "duplicate entries share an inode")?
+    overwrite("$dest/cache/nested/lib", "changed")?
+    require(std.sys.Fs.read_text("$src/large")? == blob && std.sys.Fs.read_text("$src/cache/nested/lib")? == blob, "writes not isolated")?
+    std.sys.write_text("$dest/.env", "keep me")?
+    std.sys.Fs.remove("$dest/cache/nested/lib")?
+    let dry = cli(repo, ["include", "--dry-run", "../feature 日本語"])?
+    require(dry.stdout.trim() == "[\"cache/nested/lib\"]" && !std.sys.Fs.exists("$dest/cache/nested/lib")?, "dry-run changed files or plan")?
+    let _ = cli(repo, ["include", "../feature 日本語"])?
+    require(std.sys.Fs.read_text("$dest/.env")? == "keep me" && std.sys.Fs.read_text("$dest/cache/nested/lib")? == blob, "retry did not preserve edits")?
+    require(cli(repo, ["include", "--dry-run", "../feature 日本語"])?.stdout.trim() == "[]", "retry not idempotent")?
+    let wrong = invoke(repo, src, repo.cli, ["include", "."])?
+    require(wrong.status != .Code { code: 0 }, "same checkout accepted")?
+    let _ = cli(repo, ["unlock", "../feature 日本語"])?
+    let _ = cli(repo, ["remove", "--force", "../feature 日本語"])?
+    let _ = cli(repo, ["add", "--detach", "--no-checkout", "../blank"])?
+    require(!std.sys.Fs.exists("${repo.base}/blank/.env")? && !std.sys.Fs.exists("${repo.base}/blank/large")?, "no-checkout populated")?
+    let _ = cli(repo, ["remove", "-f", "../blank"])?
+    let _ = cli(repo, ["add", "-d", "../old", "HEAD~1"])?
+    require(std.sys.Fs.read_text("${repo.base}/old/change")? == "original", "wrong target revision")?
+    let _ = cli(repo, ["remove", "-f", "../old"])?
+    let checked = success(invoke(repo, src, repo.cli, ["add", "-q", "--detach", "../checked"], true)?)?
+    require(git(repo, "${repo.base}/checked", ["status", "--porcelain"])?.is_empty(), "dirty Git-verified checkout")?
+    if require_clone {
+        require(!checked.stderr.contains("falling back") && !checked.stderr.contains("\"tracked\":0"), "Git verification failed")?
+    }
+    require(std.sys.Fs.read_text("${repo.base}/checked/change")? == "committed", "Git verification admitted an edit")?
+    let _ = cli(repo, ["remove", "-f", "../checked"])?
+    require(std.sys.Fs.read_text("$src/change")? == "modified!", "source changed")?
+    let _ = git(repo, src, ["config", "core.autocrlf", "true"])?
+    let plain = cli(repo, ["add", "-q", "--detach", "../plain"])?
+    require(plain.stderr.contains("\"stat_cache\":false") && plain.stderr.contains("\"tracked\":0"), "incompatible config seeded")?
+    require(git(repo, "${repo.base}/plain", ["status", "--porcelain"])?.is_empty(), "dirty Git fallback")?
+    let _ = cli(repo, ["remove", "-f", "../plain"])?
+    let _ = git(repo, src, ["config", "core.autocrlf", "false"])?
+    if std.os.target() is .Windows {
+        std.sys.Fs.rename("$src/.worktreeinclude", "$src/disabled")?
+        let ordinary = cli(repo, ["add", "-q", "--detach", "../ordinary"])?
+        require(!ordinary.stderr.contains("\"workers\":16,"), "expanded the worker pool on a small worktree")?
+        require(git(repo, "${repo.base}/ordinary", ["status", "--porcelain"])?.is_empty(), "dirty Windows checkout")?
+        let _ = cli(repo, ["remove", "-f", "../ordinary"])?
+        let _ = git(repo, src, ["config", "checkout.workers", "1"])?
+        let configured = cli(repo, ["add", "-q", "--detach", "../configured"])?
+        require(configured.stderr.contains("\"workers\":0"), "overrode configured worker count")?
+        require(git(repo, src, ["config", "--get", "checkout.workers"])?.trim() == "1", "changed Git configuration")?
+        let _ = cli(repo, ["remove", "-f", "../configured"])?
+        let _ = git(repo, src, ["config", "--unset", "checkout.workers"])?
+        std.sys.Fs.rename("$src/disabled", "$src/.worktreeinclude")?
+    }
+    let native = invoke(repo, src, "git", ["worktree", "remove", "../missing"])?
+    let other = invoke(repo, src, repo.cli, ["remove", "../missing"])?
+    require(other.status == native.status && other.stderr == native.stderr, "passthrough changed git errors")?
+}
+
+priv fn hooks(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dir = "${repo.base}/hooked"
+    let _ = git(repo, src, ["config", "core.hooksPath", ".hooks"])?
+    std.sys.Fs.create_dir("$src/.hooks")?
+    let file = "$src/.hooks/post-checkout"
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .CreateNew, 493)?
+    std.sys.Fs.write_all(fd, "#!/bin/sh\ntest -f .env || exit 2\necho called >>hook.log\n") catch {
+        e => {
+            std.sys.Fs.close_quiet(move fd)
+            fail e
+        },
+    }
+    std.sys.Fs.close(move fd)?
+    let _ = cli(repo, ["prepare", "../stand by"])?
+    let pool = "${repo.base}/stand by"
+    require(!std.sys.Fs.exists("$pool/hook.log")? && !std.sys.Fs.exists("$pool/.env")?, "prepare included local files or ran the hook")?
+    std.sys.write_text("$pool/change", "modified!")?
+    let modified = invoke(repo, src, repo.cli, ["take", "../stand by", "../hooked"])?
+    require(modified.status != .Code { code: 0 } && std.sys.Fs.read_text("$pool/change")? == "modified!", "modified standby consumed")?
+    let _ = git(repo, pool, ["restore", "change"])?
+    let _ = git(repo, src, ["commit", "--allow-empty", "-qm", "new HEAD"])?
+    let stale = invoke(repo, src, repo.cli, ["take", "../stand by", "../hooked"])?
+    require(stale.status != .Code { code: 0 } && std.sys.Fs.exists("$pool/large")?, "stale standby consumed")?
+    let _ = cli(repo, ["remove", "../stand by"])?
+    let _ = cli(repo, ["prepare", "../stand by"])?
+    std.sys.write_text("$pool/.env", "do not move")?
+    let dirty = invoke(repo, src, repo.cli, ["take", "../stand by", "../hooked"])?
+    require(dirty.status != .Code { code: 0 } && std.sys.Fs.read_text("$pool/.env")? == "do not move", "dirty standby consumed")?
+    std.sys.Fs.remove("$pool/.env")?
+    let occupied = invoke(repo, src, repo.cli, ["take", "../stand by", "../source"])?
+    require(occupied.status != .Code { code: 0 } && std.sys.Fs.exists("$pool/large")?, "occupied destination allowed")?
+    std.sys.write_text("$src/.env", "fresh")?
+    let _ = cli(repo, ["take", "../stand by", "../hooked"])?
+    require(!std.sys.Fs.exists(pool)? && std.sys.Fs.read_text("$dir/.env")? == "fresh", "handoff reused stale ignored data")?
+    require(std.sys.Fs.read_text("$dir/hook.log")?.trim() == "called", "handoff hook timing or count")?
+    let again = invoke(repo, src, repo.cli, ["take", "../hooked", "../again"])?
+    require(again.status != .Code { code: 0 }, "standby consumed twice")?
+    let _ = cli(repo, ["remove", "-f", "../hooked"])?
+    let _ = cli(repo, ["add", "--detach", "../hooked"])?
+    require(std.sys.Fs.read_text("$dir/hook.log")?.trim() == "called", "hook count or timing")?
+    if !(std.os.target() is .Windows) {
+        std.sys.Fs.remove_tree("$dir/cache")?
+        std.sys.Fs.create_dir("${repo.base}/outside")?
+        std.sys.Fs.symlink("${repo.base}/outside", "$dir/cache")?
+        let _ = cli(repo, ["include", "../hooked"])?
+        require(!std.sys.Fs.exists("${repo.base}/outside/nested")?, "followed a symlink")?
+    }
+    let _ = cli(repo, ["remove", "-f", "../hooked"])?
+    overwrite(file, "#!/bin/sh\nexit 1\n")?
+    let failed = invoke(repo, src, repo.cli, ["add", "-d", "../hooked"])?
+    require(failed.status != .Code { code: 0 } && std.sys.Fs.exists("$dir/large")?, "failed hook must keep checkout")?
+}
+
+priv fn check() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed } {
+    let binary = if std.os.target() is .Windows { "../git-ketsuen.exe" } else { "../git-ketsuen" }
+    let root = std.sys.Env.var("KETSUEN_TEST_DIR") ?? std.sys.temp_dir()
+    let args = std.os.args()
+    if args.contains("--next") {
+        next_checkout(std.sys.Env.var("KETSUEN_NEXT") ?? fail std.sys.io(.Invalid, "set KETSUEN_NEXT"))?
+        return
+    }
+    if args.contains("--benchmark") {
+        let tmp = std.r#test.TempDir.new_in(root, "benchmark")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = Fixture { cli: std.sys.Fs.resolve(binary)?, base: tmp.path(), source: tmp.join("source")? }
+        if args.contains("--fork") {
+            benchmark_fork(repo, args.contains("--extras"), args.contains("--series"))?
+        } else if args.contains("--pulumi") {
+            pulumi(repo)?
+        } else {
+            initialize(repo, "sha1")?
+            benchmark(repo)?
+        }
+        return
+    }
+    let formats = ["sha1", "sha256"]
+    for format in formats {
+        let tmp = std.r#test.TempDir.new_in(root, "ketsuen")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let repo = Fixture { cli: std.sys.Fs.resolve(binary)?, base: tmp.path(), source: tmp.join("source")? }
+        initialize(repo, format)?
+        let fork_dir = std.r#test.TempDir.new_in(root, "fork")?
+        defer std.r#test.TempDir.close_quiet(move fork_dir)
+        let fork = Fixture { cli: std.sys.Fs.resolve(binary)?, base: fork_dir.path(), source: fork_dir.join("source")? }
+        initialize(fork, format)?
+        fork_fixture(fork, args.contains("--require-clone"))?
+        if format == "sha1" && std.os.target() is .MacOs && std.sys.Env.var("KETSUEN_TEST_APPLE") == .Some("1") {
+            let temp = std.r#test.TempDir.new_in(root, "fork-cache")?
+            defer std.r#test.TempDir.close_quiet(move temp)
+            let batch = Fixture { cli: std.sys.Fs.resolve(binary)?, base: temp.path(), source: temp.join("source")? }
+            initialize(batch, format)?
+            stream_fork_fixture(batch)?
+        }
+        if args.contains("--refs") {
+            refs_checkout(repo)?
+            std.sys.Stdio.write_out("$format: ReFS aligned and partial extents, includes and isolation passed\n")?
+            continue
+        }
+        exercise(repo, args.contains("--require-clone"))?
+        hooks(repo)?
+        if args.contains("--require-clone") && !(std.os.target() is .Windows) {
+            let dir = std.r#test.TempDir.new_in(root, "streams")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let batch = Fixture { cli: std.sys.Fs.resolve(binary)?, base: dir.path(), source: dir.join("source")? }
+            initialize(batch, format)?
+            stream_fixture(batch)?
+        }
+        if std.os.target() is .MacOs && args.contains("--require-clone") {
+            let dir = std.r#test.TempDir.new_in(root, "siblings")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let batch = Fixture { cli: std.sys.Fs.resolve(binary)?, base: dir.path(), source: dir.join("source")? }
+            initialize(batch, format)?
+            siblings(batch)?
+            apple_metadata(batch)?
+            if format == "sha1" && std.sys.Env.var("KETSUEN_TEST_APPLE") == .Some("1") {
+                let pair = std.r#test.TempDir.new_in(root, "pair")?
+                defer std.r#test.TempDir.close_quiet(move pair)
+                let other = Fixture { cli: std.sys.Fs.resolve(binary)?, base: pair.path(), source: pair.join("source")? }
+                initialize(other, format)?
+                revision_group(other)?
+            }
+        }
+        std.sys.Stdio.write_out("$format: checkout, includes, isolation, hooks and passthrough passed\n")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    check() catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("integration: $path: ${kind.message()}")
+            return 1
+        },
+        std.Malformed { at } => {
+            std.sys.Stdio.eprintln("fixture is not UTF-8 at $at")
+            return 1
+        },
+    }
+    0
+}

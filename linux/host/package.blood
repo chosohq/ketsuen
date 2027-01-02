@@ -1,0 +1,16 @@
+Package {
+    name: "ketsuen"
+    version: "0.1.0"
+    entry: "ketsuen.main"
+    caps: [.Env, .Fs, .Process, .Stdio, .Random, .Scheduler]
+    ffi: Ffi {
+        symbols: ["ioctl", "DeviceIoControl", "MoveFileW", "flistxattr", "fchflags", "renameat2", "renamex_np",
+            "getattrlist", "listxattr", "__x86_get_cpuid_feature_leaf", "ketsuen_check_v3", "kfast_last_trap_code"]
+        linux: Link { lib_dirs: ["vendor/lib"], libs: ["checkv3"] }
+    }
+    deps: [
+        Dep { name: "cpudispatch", source: .Path { path: "pkg/cpudispatch" } }
+        Dep { name: "sha1dc", source: .Path { path: "pkg/sha1dc" } }
+    ]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

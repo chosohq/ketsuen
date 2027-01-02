@@ -1,0 +1,549 @@
+namespace ketsuen
+
+@derive(Copy, std.Eq)
+priv enum Rule {
+    Route,
+    Seed,
+    Verify,
+    Include,
+    Path,
+    Options,
+    Handoff,
+    StatCache,
+    Conversion,
+    CloneCost,
+    Batch,
+    Workers,
+    Run,
+    ArmWorkers,
+    CheckedBlob,
+    VectorBlocks,
+    TargetPlan,
+    IndexMatch,
+    CpuTarget,
+    NativeReturn,
+    StreamWidth,
+    AppleWidth,
+    StagedRepair,
+    WindowsExtent,
+    GroupOnly,
+    ForkOptions,
+    ForkEntry,
+    ForkLink,
+    ForkCandidate,
+    ForkStream,
+    StreamRecord,
+    SourceRead,
+    SourceStream,
+}
+
+priv const RULES: [Rule; 33] = [
+    .Route, .Seed, .Verify, .Include, .Path, .Options, .Handoff, .StatCache, .Conversion, .CloneCost, .Batch,
+    .Workers, .Run, .ArmWorkers, .CheckedBlob, .VectorBlocks, .TargetPlan, .IndexMatch,
+    .CpuTarget, .NativeReturn, .StreamWidth, .AppleWidth, .StagedRepair, .WindowsExtent, .GroupOnly,
+    .ForkOptions, .ForkEntry, .ForkLink, .ForkCandidate, .ForkStream, .StreamRecord, .SourceRead, .SourceStream,
+]
+
+priv fn Rule.id(rule: Rule) -> str {
+    match rule {
+        .Route => "K01",
+        .Seed => "K02",
+        .Verify => "K03",
+        .Include => "K04",
+        .Path => "K05",
+        .Options => "K06",
+        .Handoff => "K07",
+        .StatCache => "K08",
+        .Conversion => "K09",
+        .CloneCost => "K10",
+        .Batch => "K11",
+        .Workers => "K12",
+        .Run => "K13",
+        .ArmWorkers => "K14",
+        .CheckedBlob => "K15",
+        .VectorBlocks => "K16",
+        .TargetPlan => "K17",
+        .IndexMatch => "K18",
+        .CpuTarget => "K19",
+        .NativeReturn => "K20",
+        .StreamWidth => "K21",
+        .AppleWidth => "K22",
+        .StagedRepair => "K23",
+        .WindowsExtent => "K24",
+        .GroupOnly => "K25",
+        .ForkOptions => "K26",
+        .ForkEntry => "K27",
+        .ForkLink => "K28",
+        .ForkCandidate => "K29",
+        .ForkStream => "K30",
+        .StreamRecord => "K31",
+        .SourceRead => "K32",
+        .SourceStream => "K33",
+    }
+}
+
+priv fn Rule.cases(rule: Rule) -> u64 {
+    match rule {
+        .Route => 16,
+        .Seed => 8,
+        .Verify => 10,
+        .Include => 32,
+        .Path => 16,
+        .Options => 12,
+        .Handoff => 16,
+        .StatCache => 16,
+        .Conversion => 8,
+        .CloneCost => 10,
+        .Batch => 10,
+        .Workers => 12,
+        .Run => 18,
+        .ArmWorkers => 20,
+        .CheckedBlob => 4,
+        .VectorBlocks => 32,
+        .TargetPlan => 4,
+        .IndexMatch => 20,
+        .CpuTarget => 18,
+        .NativeReturn => 9,
+        .StreamWidth => 16,
+        .AppleWidth => 16,
+        .StagedRepair => 12,
+        .WindowsExtent => 18,
+        .GroupOnly => 16,
+        .ForkOptions => 18,
+        .ForkEntry => 20,
+        .ForkLink => 12,
+        .ForkCandidate => 16,
+        .ForkStream => 64,
+        .StreamRecord => 15,
+        .SourceRead => 16,
+        .SourceStream => 15,
+    }
+}
+
+priv fn Rule.expected(rule: Rule, n: u64) -> bool {
+    match rule {
+        .Route => n == 5 || n == 6 || n == 7,
+        .Seed => n == 7,
+        .Verify => n == 0 || n == 2,
+        .Include => n == 3,
+        .Path => n < 4,
+        .Options => n < 4,
+        .Handoff => n == 15,
+        .StatCache => n == 15,
+        .Conversion => n != 5 && n != 7,
+        .CloneCost => n == 3 || n >= 5,
+        .Batch => n >= 4 && n != 8,
+        .Workers => n == 4 || n == 6 || n == 8 || n == 10,
+        .Run => n < 16,
+        .ArmWorkers => n == 14 || n == 15 || n == 18 || n == 19,
+        .CheckedBlob => n == 3,
+        .VectorBlocks => n == 0,
+        .TargetPlan => n == 3,
+        .IndexMatch => n == 0 || n == 1,
+        .CpuTarget => n == 0,
+        .NativeReturn => n == 3,
+        .StreamWidth => n == 7 || n == 15,
+        .AppleWidth => n == 15,
+        .StagedRepair => n == 1 || (n >= 3 && n < 6),
+        .WindowsExtent => (n >= 2 && n < 8) || (n >= 13 && n < 17),
+        .GroupOnly => n == 0,
+        .ForkOptions => n < 5,
+        .ForkEntry => n % 10 < 3,
+        .ForkLink => n < 4,
+        .ForkCandidate => n == 15,
+        .ForkStream => n == 0,
+        .StreamRecord => n == 0,
+        .SourceRead => n == 15,
+        .SourceStream => n == 0 || n == 12 || n == 13,
+    }
+}
+
+priv fn Rule.observe(rule: Rule, n: u64) -> bool {
+    match rule {
+        .Route => managed(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0),
+        .Seed => can_seed(n & 1 != 0, n & 2 != 0, n & 4 != 0),
+        .Verify => {
+            let sizes = [40u64, 64u64, 0u64, 39u64, 65u64]
+            let oid = std.text.repeat("a", sizes[n / 2])
+            let got = if n % 2 == 0 { "a" } else { "b" }
+            verified(std.text.repeat(got, oid.len()), oid)
+        },
+        .Include => placement(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0, n & 16 != 0) == .Write,
+        .Path => {
+            let paths = [
+                "a", ".env", "lib/a b", "foo/日本語", "", "../x", "a/../b", "/tmp/foo",
+                "a//b", "a/./b", "a/.gIt/c", "C:/temp", "a\\b", "git~1/data", "a\0b", "x. /f",
+            ]
+            safe_name(paths[n])
+        },
+        .Options => {
+            let args: Vec<Vec<str>> = [
+                ["dest"], ["-b", "new", "dest"], ["--lock", "--reason=x", "dest"], ["--", "-name"],
+                [], ["--no-checkout", "dest"], ["--orphan", "dest"], ["--reason=x", "dest"],
+                ["--det", "dest"], ["--new-git-flag", "dest"], ["-b"], ["one", "two", "three"],
+            ]
+            let words = args.take(n) catch { NotFound { .. } => return false }
+            parse_add(move words).is_some()
+        },
+        .Handoff => {
+            let expected = std.text.repeat("a", 40)
+            let actual = std.text.repeat(if n & 1 != 0 { "a" } else { "b" }, 40)
+            ready_for_use(expected, actual, n & 2 != 0, n & 4 != 0, n & 8 != 0)
+        },
+        .StatCache => cacheable(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0),
+        .Conversion => {
+            let chunks = ["", "hello\n", "a\r\nb", "end\r"]
+            unchanged_text(n & 1 != 0, chunks[n / 2])
+        },
+        .CloneCost => {
+            let sizes = [0u64, 1u64, 4095u64, 4096u64, 4097u64]
+            worth_cloning(sizes[n / 2], n & 1 != 0)
+        },
+        .Batch => {
+            let counts = [0u64, 3u64, 4u64, 128u64, 129u64]
+            batch_candidate(counts[n / 2], 128, n & 1 != 0)
+        },
+        .Workers => {
+            let widths = [0u64, 1u64, 2u64, 4u64, 8u64, 64u64]
+            checkout_workers(widths[n / 2], n & 1 != 0) > 1
+        },
+        .Run => {
+            let starts = [0u64, 40u64, 80u64, 8u64, 48u64, 88u64, 16u64, 56u64, 96u64,
+                24u64, 64u64, 104u64, 32u64, 72u64, 112u64, 120u64]
+            let .Some((first, end)) = verification_run(n, 123, 3) else { return false }
+            n >= starts.len() || (first == starts[n] && end == (if n == 15 { 123u64 } else { first + 8 }))
+        },
+        .ArmWorkers => {
+            let base = [0u64, 2u64, 3u64, 4u64, 8u64]
+            let sizes = [0u32, 4095u32, 4096u32, 14811u32]
+            arm_workers(base[n / 4], sizes[n % 4]) == 16
+        },
+        .CheckedBlob => {
+            let expected = [0u8; 20]
+            let actual = [0u8; 20]
+            if n & 1 == 0 { actual[19] = 1 }
+            matches_checked(if n & 2 != 0 { .Some(actual) } else { .None }, expected)
+        },
+        .VectorBlocks => {
+            let length = if n & 1 == 0 { 64u64 } else { (1u64 << 61) - 64 }
+            let size = if n & 2 == 0 { 64u64 } else { 63u64 }
+            sha1dc.full_blocks(length + (n >> 2 & 1), size + (n >> 3 & 1), size, n & 16 != 0)
+        },
+        .TargetPlan => {
+            let input = Inventory { source: "", entries: "entry\0", text: "name\0" }
+            matching_plan(input, if n & 1 != 0 { "entry\0" } else { "other\0" },
+                if n & 2 != 0 { "name\0" } else { "" })
+        },
+        .IndexMatch => index_case(n / 2, if n % 2 == 0 { 20 } else { 32 }),
+        .CpuTarget => {
+            let bits = [0u32, 0, 9, 12, 13, 19, 20, 22, 23, 26, 27, 28, 29, 35, 37, 40, 64, 69]
+            let enabled = [std.u32.MAX; 3]
+            if n != 0 { enabled[(bits[n] / 32).to_u64()] ^= 1u32 << (bits[n] % 32) }
+            cpudispatch.from_words(enabled[0], enabled[1], enabled[2]) == .X86_64_v3
+        },
+        .NativeReturn => {
+            let traps = [0i32, 1, -1]
+            completed((n / 3).to_u32(), traps[n % 3])
+        },
+        .StreamWidth => {
+            let cores = if n & 1 != 0 { 3u64 } else { 1u64 }
+            let count = if n & 2 != 0 { 16u64 } else { 15u64 }
+            let limit = if n & 4 != 0 { 24u64 } else { 23u64 }
+            stream_workers(cores, count, limit, n & 8 != 0) > 1
+        },
+        .AppleWidth => {
+            let cores = if n & 1 != 0 { 3u64 } else { 1u64 }
+            let count = if n & 2 != 0 { 152u64 } else { 151u64 }
+            let limit = if n & 4 != 0 { 228u64 } else { 227u64 }
+            pipeline_width(cores, count, limit, n & 8 == 0) > 18
+        },
+        .StagedRepair => {
+            let kinds = [std.sys.FileKind.File, .Dir, .Symlink, .Other]
+            repairable(kinds[n / 3], n % 3)
+        },
+        .WindowsExtent => {
+            let sizes = [0u64, 4095, 4096, 65535, 65536, 65537, 2147483648, 4294967295, 4294967296]
+            let cluster = if n < 9 { 4096u64 } else { 65536u64 }
+            let size = sizes[n % 9]
+            let prefix = extent_prefix(size, cluster)
+            prefix > 0 && prefix < 4294967296 && prefix <= size && size - prefix < cluster && prefix % cluster == 0
+        },
+        .GroupOnly => {
+            let mode = if n & 1 == 0 { "100644" } else { "100755" }
+            let stage = if n & 2 == 0 { "0" } else { "1" }
+            let name = if n & 4 == 0 { "a" } else { "b" }
+            let oid = std.text.repeat(if n & 8 == 0 { "1" } else { "0" }, 40)
+            let target = std.text.repeat("0", 40)
+            group_only("H $mode $oid $stage\t$name", "H 100644 $target 0\ta", 51)
+        },
+        .ForkOptions => {
+            let args: Vec<Vec<str>> = [
+                ["-b", "try/one"], ["-b", "b", "../out", "--untracked"], ["-d", "../out", "--include", "target"],
+                ["--detach", "--print-path", "--", "-path"], ["--include", "a", "-b", "b", "--include", "b"],
+                [], ["../out"], ["--detach"], ["-b"], ["-b", "b", "-d", "p"], ["--detach", "-b", "b"],
+                ["-b", "b", "p", "HEAD"], ["-d", "p", "--include"], ["-d", "p", "--include", ".git"],
+                ["-b", "a", "-b", "b"], ["-d", "p", "--include", "a", "--include", "a/b"],
+                ["-d", "p", "--include", "../outside"], ["-b", "b", "--force"],
+            ]
+            let words = args.take(n) catch { NotFound { .. } => return false }
+            parse_fork(move words).is_some()
+        },
+        .ForkEntry => {
+            let modes = ["H 100644", "H 100755", "H 120000", "H 160000", "H 040000",
+                "S 100644", "h 100644", "M 100644", "H 100644", "H 100644"]
+            let width = if n < 10 { 40u64 } else { 64u64 }
+            let oid = std.text.repeat("f", width)
+            let stage = if n % 10 == 8 { "1" } else { "0" }
+            let path = if n % 10 == 9 { "../unsafe" } else { "dir/name" }
+            let row = "${modes[n % 10]} $oid $stage\t$path"
+            fork_entry(row, width).is_some()
+        },
+        .ForkLink => {
+            let targets = ["file", "./file", "../lib/file", "lib/file", "../..", "/tmp/file",
+                "../../file", "../.git/config", "lib/../file", "C:/file", "dir\\file", ""]
+            link_target("cache/bin/tool", targets[n], "cache").is_some()
+        },
+        .ForkCandidate => fork_candidate(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0),
+        .ForkStream => {
+            let saved = StreamId { generation: if n & 1 == 0 { 3 } else { 0 }, data: if n & 2 == 0 { 9 } else { 0 } }
+            let donor = StreamId { generation: if n & 4 == 0 { saved.generation } else { 4 },
+                data: if n & 8 == 0 { saved.data } else { 10 } }
+            let copy = StreamId { generation: if n & 16 == 0 { 1 } else { 0 },
+                data: if n & 32 == 0 { donor.data } else { 11 } }
+            stream_matches(saved, donor, copy)
+        },
+        .StreamRecord => stream_record_case(n),
+        .SourceRead => checked_source(n & 1 != 0, n & 2 != 0, n & 4 != 0, n & 8 != 0),
+        .SourceStream => stream_record_case(n, false),
+    }
+}
+
+priv fn stream_record_case(change: u64, shared: bool = true) -> bool {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes([0u8; 60])
+    data.put_u32_le(0, 60)
+    data.put_u32_le(4, 0x82080002)
+    data.put_u32_le(20, 0x1300)
+    data.put_u32_le(24, 2)
+    data.put_u32_le(28, 3)
+    data.put_u64_le(32, 0x100000001)
+    data.put_u64_le(40, 0x200000002)
+    data.put_u64_le(48, 65)
+    data.put_u32_le(56, 2)
+    match change {
+        1 => data.truncate(59),
+        2 => data.put_u32_le(0, 56),
+        3 => data.put_u32_le(4, 0x82000002),
+        4 => data.put_u32_le(8, 1),
+        5 => data.put_u32_le(12, 1),
+        6 => data.put_u32_le(16, 1),
+        7 => data.put_u32_le(20, 0x300),
+        8 => data.put_u32_le(24, 1),
+        9 => data.put_u32_le(28, 0),
+        10 => data.put_u64_le(32, 1),
+        11 => data.put_u64_le(40, 0),
+        12 => data.put_u64_le(48, 1),
+        13 => data.put_u32_le(56, 1),
+        14 => data.push_byte(0),
+        _ => {},
+    }
+    full_stream(data.view_of(), 2, 0x100000001, shared) == .Some(StreamId { generation: 3, data: 0x200000002 })
+}
+
+priv fn index_case(change: u64, width: u64) -> bool {
+    let hints = std.bytes.Bytes.new()
+    hints.push_str("DIRC")
+    hints.push_u32_be(2)
+    hints.push_u32_be(1)
+    hints.push_bytes([0u8; 24])
+    hints.push_u32_be(33188)
+    hints.push_bytes([0u8; 12])
+    hints.push_bytes([1u8; 32][..width])
+    hints.push_u16_be(1)
+    hints.push_str("x\0")
+    if width == 32 { hints.push_bytes([0u8; 4]) }
+    let index = std.bytes.Bytes.new()
+    index.push_bytes(hints.view_of())
+    index.put_u32_be(12, 123)
+    index.push_str("TREE")
+    index.push_u32_be(5 + width.to_u32())
+    index.push_str("\01 0\n")
+    index.push_bytes([2u8; 32][..width])
+    match change {
+        1 => index.put_u32_be(4, 4),
+        2 => index.put_u32_be(8, 2),
+        3 => index.put_u32_be(36, 33261),
+        4 => index.put_u32_be(52, 0),
+        5 => index.put_u16_be(52 + width, 0x8001),
+        6 => index.put_u16_be(54 + width, 0x7900),
+        7 => index.put_u32_be(hints.len(), 0),
+        8 => index.put_u32_be(hints.len() + 4, 0),
+        _ => {},
+    }
+    if width == 20 {
+        let checksum = std.crypto.sha1(index.view_of())
+        index.push_bytes(checksum)
+    } else {
+        let checksum = std.crypto.sha256(index.view_of())
+        index.push_bytes(checksum)
+    }
+    if change == 9 { index.put_u32_be(12, 999) }
+    matches_index(index.view_of(), hints.view_of(), width)
+}
+
+@derive(Copy, std.Eq, std.Hash)
+priv enum Observation {
+    Pending,
+    Answer { case_id: u64, accept: bool },
+}
+
+@derive(Copy)
+priv struct Policy {
+    priv rule: Rule
+    priv invert: bool = false
+}
+
+impl verify.Model<Observation, u64> for Policy {
+    fn init(_model: Self, mut out: Vec<Observation>) {
+        out.push(.Pending)
+    }
+
+    fn actions(model: Self, state: Observation, mut out: Vec<u64>) {
+        if state is .Pending {
+            for i in 0..model.rule.cases() { out.push(i) }
+        }
+    }
+
+    fn step(model: Self, state: Observation, i: u64) -> Option<Observation> {
+        if state != .Pending || i >= model.rule.cases() { return .None }
+        .Some(.Answer { case_id: i, accept: model.rule.observe(i) != model.invert })
+    }
+
+    fn check(model: Self, state: Observation, mut broken: Vec<verify.FailureId>) {
+        if state is .Answer { case_id, accept } {
+            if accept != model.rule.expected(case_id) {
+                broken.push(verify.FailureId.invariant(model.rule.id(), .Custom("case $case_id")))
+            }
+        }
+    }
+}
+
+priv fn prove(rule: Rule) needs { std.test.Asserts, std.sys.Stdio } {
+    let spec = verify.spec<Policy, Observation, u64>(Policy { rule })
+    let result = spec.try_explore(.{ name: rule.id() })
+    result.verdict.assert_proved()
+    assert result.space.is_exhausted()
+    assert result.space.states_len() == rule.cases() + 1
+    assert result.space.generated_edges() == rule.cases()
+    let accepted = false
+    let denied = false
+    for i in 0..result.space.states_len() {
+        if result.space.get_cloned(i) is .Some(.Answer { accept, .. }) {
+            if accept { accepted = true } else { denied = true }
+        }
+    }
+    assert accepted && denied
+    let mutant = verify.spec<Policy, Observation, u64>(Policy { rule, invert: true })
+    mutant.try_explore(.{}).verdict.assert_violated()
+    std.sys.Stdio.eprintln("${rule.id()} Proved: ${result.space.states_len()} states, ${result.space.generated_edges()} edges")
+}
+
+test "proof: exhaust the Ketsuen policy inventory" {
+    provide { std.sys.SystemStdio } {
+        let proved: u64 = 0
+        for rule in RULES {
+            for i in 0..proved { assert RULES[i].id() != rule.id() }
+            prove(rule)
+            proved += 1
+        }
+        assert proved == 33
+        std.sys.Stdio.eprintln("$proved/${RULES.len()} rules proved")
+    }
+}
+
+test "a read ahead is neither a cache hit nor evidence for an unconfirmed clone" {
+    let proof = ForkProof { device: 2, inode: 9, size: 98304 }
+    assert waiting_for_stream(proof)
+    proof.stream.store(97, .Relaxed)
+    proof.generation.store(3, .Relaxed)
+    proof.checked.store(true, .Release)
+    assert !waiting_for_stream(proof)
+    let data = std.bytes.Bytes.new()
+    assert !append_stream(proof, mut data)
+    assert std.bytes.eq(data.view_of(), [0u8; 12])
+    proof.reused.store(true, .Relaxed)
+    assert append_stream(proof, mut data)
+    assert std.bytes.load_u32_be(data.view_of(), 12) == 3 && std.bytes.load_u64_be(data.view_of(), 16) == 97
+}
+
+test "a truncated, corrupted or foreign stream cache is not evidence" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(FORK_MAGIC)
+    bytes.push_bytes([1u8; 44])
+    let sum = std.crypto.sha256(bytes.view_of())
+    bytes.push_bytes(sum)
+    assert valid_stream_file(bytes.view_of())
+    for n in 0..bytes.len() { assert !valid_stream_file(bytes.view_of()[..n]) }
+    bytes.put_u32_be(FORK_MAGIC.len() + 32, 0)
+    assert !valid_stream_file(bytes.view_of())
+    bytes.put_u32_be(0, 0)
+    bytes.truncate(FORK_MAGIC.len() + 44)
+    let other = std.crypto.sha256(bytes.view_of())
+    bytes.push_bytes(other)
+    assert !valid_stream_file(bytes.view_of())
+}
+
+test "stream workers respect CPU, descriptor, file and platform bounds" {
+    assert stream_workers(0, 0, 0, false) == 1
+    assert stream_workers(2, 1024, 1024, false) == 4
+    assert stream_workers(3, 1024, 1024, true) == 30
+    assert stream_workers(12, 1024, 1024, false) == 12
+    assert stream_workers(12, 1024, 1024, true) == 32
+    assert stream_workers(12, 1024, 256, true) == 21
+    assert stream_workers(12, 39, 256, true) == 4
+}
+
+test "Apple hardware workers stay bounded on small machines and short runs" {
+    assert pipeline_width(3, 1024, 1024, true) == 18
+    assert pipeline_width(2, 1024, 1024, true) == 12
+    assert pipeline_width(1, 1024, 1024, true) == 1
+    assert pipeline_width(12, 1024, 1024, true) == 32
+    assert pipeline_width(12, 1024, 256, true) == 21
+    assert pipeline_width(3, 39, 256, true) == 4
+}
+
+test "cross-revision APFS batching excludes singletons and splits large branches" {
+    assert !batch_candidate(1, 512, true, true)
+    assert batch_candidate(2, 512, false, true)
+    assert batch_candidate(512, 512, false, true)
+    assert !batch_candidate(513, 512, false, true)
+    assert batch_candidate(513, 512, true, true)
+    assert !group_only("", "", 51)
+    assert !group_only("x", "y", 75)
+}
+
+test "Windows checkout workers respect explicit settings and cap automatic parallelism" {
+    assert checkout_workers(64, false) == 8
+    assert checkout_workers(4, true) == 0
+    assert checkout_workers(2, false) == 2
+    assert checkout_workers(1, false) == 0
+}
+
+test "each verification ticket covers a disjoint run, including short and uneven tails" {
+    assert verification_run(0, 1, 0).is_none()
+    for lanes in 1..=12 {
+        for size in 0..=257 {
+            let seen = Vec.filled(size, false)
+            let ticket: u64 = 0
+            while verification_run(ticket, size, lanes) is .Some((first, end)) {
+                assert first < end && end <= size && end - first <= 8
+                for i in first..end {
+                    assert !seen[i]
+                    seen[i] = true
+                }
+                ticket += 1
+            }
+            for visited in seen { assert visited }
+        }
+    }
+}

@@ -1,0 +1,89 @@
+name: Production build
+run-name: Production build from ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    uses: ./.github/workflows/check.yml
+    with:
+      production: true
+
+  sign-apple:
+    name: Sign and notarize the tested Mac CLI
+    needs: build
+    runs-on: macos-26
+    environment: production
+    timeout-minutes: 45
+    outputs:
+      sha256: ${{ steps.archive.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: macos-unsigned-signing-input
+          path: signing-input
+      - name: Sign with Developer ID and require Apple notarization
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: bash scripts/sign-apple
+      - name: Archive the exact notarized executable
+        id: archive
+        shell: bash
+        run: |
+          mv signing-input/git-ketsuen .
+          archive=ketsuen-macos-arm64.tar.gz
+          COPYFILE_DISABLE=1 tar -czf "$archive" git-ketsuen README.md LICENSE NOTICE
+          tar -xOzf "$archive" git-ketsuen | cmp - git-ketsuen
+          digest=$(shasum -a 256 "$archive" | cut -d' ' -f1)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ketsuen-macos-arm64
+          path: ketsuen-macos-arm64.tar.gz
+          if-no-files-found: error
+
+  bundle:
+    name: Validate distribution
+    needs: sign-apple
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ketsuen-*
+          path: inputs
+      - name: Verify signed archive, package all five targets and checksum
+        id: bundle
+        env:
+          MACOS_SHA256: ${{ needs.sign-apple.outputs.sha256 }}
+        run: |
+          echo "$MACOS_SHA256  inputs/ketsuen-macos-arm64/ketsuen-macos-arm64.tar.gz" | sha256sum --check --strict -
+          bash scripts/package
+      - name: Upload production distribution
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ketsuen-production-${{ steps.bundle.outputs.version }}-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30

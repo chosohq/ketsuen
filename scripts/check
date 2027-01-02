@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export BLOOD_NO_VERDICT_CACHE=1
+blood --version
+git --version
+blood pkg fetch
+check_package() {
+  blood --frozen check
+  local result
+  result=$(blood --frozen --json lint --dead)
+  if ! grep -q '"count":0,' <<<"$result"; then
+    echo "$result" >&2
+    exit 1
+  fi
+}
+check_package
+blood --frozen test --engine native --show-output
+exe=git-ketsuen
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) exe=git-ketsuen.exe ;;
+esac
+bash scripts/build --check
+"./$exe" --version
+cd tools
+check_package
+if [[ $(uname -s) == Darwin ]]; then
+  KETSUEN_PROFILE=1 KETSUEN_TEST_APPLE=1 blood --frozen run -- --require-clone
+else
+  blood --frozen run
+fi

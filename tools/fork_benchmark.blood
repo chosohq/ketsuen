@@ -1,0 +1,130 @@
+namespace ketsuen.tools
+
+priv fn replay_patches(repo: Fixture, dest: str)
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let _ = git(repo, repo.source, ["--no-optional-locks", "diff", "--binary", "--cached", "--output=../staged.patch"])?
+    let _ = git(repo, repo.source, ["--no-optional-locks", "diff", "--binary", "--output=../work.patch"])?
+    let _ = git(repo, repo.source, ["worktree", "add", "-b", "try/one", "../source-try-one", "HEAD"])?
+    let _ = git(repo, dest, ["apply", "--index", "../staged.patch"])?
+    let _ = git(repo, dest, ["apply", "../work.patch"])?
+}
+
+priv struct ForkBaseline {
+    priv names: str
+    priv staged: str
+    priv work: str
+    priv index: Vec<u8>
+}
+
+priv fn check_fork_copy(repo: Fixture, dest: str, branch: str, base: ForkBaseline)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    require(git(repo, dest, ["rev-parse", "HEAD"])?.trim() == PULUMI_COMMIT
+        && git(repo, dest, ["branch", "--show-current"])?.trim() == branch, "wrong fork HEAD or branch")?
+    require(fork_diff(repo, dest, true)? == base.staged && fork_diff(repo, dest, false)? == base.work, "fork changed a diff")?
+    require(std.sys.Fs.read("${repo.source}/.git/index")? == base.index, "donor index changed")?
+    check_files(repo.source, dest, base.names, 1255506883, "CODE-OF-CONDUCT.md")?
+}
+
+priv fn fork_series(repo: Fixture, programs: Vec<str>, base: ForkBaseline)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let src = repo.source
+    let branches: Vec<str> = ["one", "two", "three"]
+    let cache = "${repo.base}/ketsuen"
+    std.sys.Stdio.write_out("round,position,program,one_us,two_us,three_us,total_us\n")?
+    for round in 0..6 {
+        for position in 0..programs.len() {
+            let program = programs[(round + position) % programs.len()]
+            if std.sys.Fs.exists(cache)? { std.sys.Fs.remove_tree(cache)? }
+            let times: Vec<u64> = []
+            let start = std.perf.now_ns()
+            let last = start
+            for name in branches {
+                let _ = git(repo, src, [program.clone(), "fork", "-b", "try/$name"])?
+                let now = std.perf.now_ns()
+                times.push((now - last) / 1000)
+                last = now
+            }
+            let elapsed = (last - start) / 1000
+            for name in branches {
+                let dest = "$src-try-$name"
+                check_fork_copy(repo, dest, "try/$name", base)?
+                let _ = git(repo, src, ["worktree", "remove", "--force", move dest])?
+                let _ = git(repo, src, ["branch", "-D", "try/$name"])?
+            }
+            std.sys.Stdio.write_out("$round,$position,$program,${times[0]},${times[1]},${times[2]},$elapsed\n")?
+        }
+    }
+    require(fork_diff(repo, src, true)? == base.staged && fork_diff(repo, src, false)? == base.work, "donor changed")?
+}
+
+priv fn benchmark_fork(repo: Fixture, extras: bool, series: bool)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    pulumi_source(repo)?
+    let src = repo.source
+    let dest = "$src-try-one"
+    std.sys.Stdio.write_out(cli(repo, ["doctor", "--json"])?.stdout)?
+    let text = std.sys.Fs.read_text("$src/README.md")?
+    std.sys.write_text("$src/README.md", "$text\nStaged changes\n")?
+    std.sys.write_text("$src/newfile.bin", "staged\0binary")?
+    let _ = git(repo, src, ["add", "README.md", "newfile.bin"])?
+    std.sys.write_text("$src/README.md", "$text\nStaged changes\nUnstaged changes\n")?
+    std.sys.write_text("$src/newfile.bin", "edited\0binary")?
+    std.sys.write_text("$src/.editorconfig", "root = true\n")?
+    std.sys.Fs.remove("$src/CODE-OF-CONDUCT.md")?
+    let _ = git(repo, src, ["switch", "-q", "-c", "original"])?
+    let names = git(repo, src, ["ls-files", "-z"])?
+    let staged = fork_diff(repo, src, true)?
+    let work = fork_diff(repo, src, false)?
+    let expected = git(repo, src, ["status", "--porcelain", "--untracked-files=no"])?
+    require(!staged.is_empty() && !work.is_empty() && expected.contains("MM README.md") && expected.contains("AM newfile.bin"),
+        "fixture must have staged and unstaged edits")?
+    let base = ForkBaseline { names, staged, work, index: std.sys.Fs.read("$src/.git/index")? }
+    let programs: Vec<str> = ["ketsuen"]
+    if std.os.target() is .MacOs && std.sys.which("git-sap", .BinaryOnly).is_some() {
+        std.sys.Stdio.write_out(git(repo, src, ["sap", "--version"])?)?
+        programs.push("sap")
+    }
+    if series {
+        require(!extras, "--series benchmarks tracked files only")?
+        return fork_series(repo, programs, base)?
+    }
+    if std.sys.which("git-ketsuen-start", .BinaryOnly).is_some() { programs.push("ketsuen-start") }
+    let block = std.text.repeat("123456789abcdef0", 16384)
+    if extras {
+        std.sys.Fs.create_dir("$src/node_modules")?
+        for i in 0..512 { std.sys.write_text("$src/node_modules/asset-$i", block)? }
+        for i in 0..64 { std.sys.write_text("$src/note-$i.txt", "note $i")? }
+    } else { programs.push("git-patch") }
+    std.sys.Stdio.write_out("extras,round,position,program,creation_us,through_status_us\n")?
+    for round in 0..7 {
+        for position in 0..programs.len() {
+            let program = programs[(round + position) % programs.len()]
+            let args: Vec<str> = [program.clone(), "fork", "-b", "try/one"]
+            if extras { args.append_move(["--untracked", "--include", "node_modules"]) }
+            let start = std.perf.now_ns()
+            if program == "git-patch" { replay_patches(repo, dest)? }
+            else { let _ = git(repo, src, move args)? }
+            let elapsed = (std.perf.now_ns() - start) / 1000
+            let status = git(repo, dest, ["status", "--porcelain", "--untracked-files=no"])?
+            let ready = (std.perf.now_ns() - start) / 1000
+            require(status == expected, "wrong fork status")?
+            check_fork_copy(repo, dest, "try/one", base)?
+            if extras {
+                for i in 0..512 {
+                    let path = "node_modules/asset-$i"
+                    require(std.sys.Fs.read_text("$dest/$path")? == block
+                        && std.sys.Fs.lstat("$src/$path")?.file_id() != std.sys.Fs.lstat("$dest/$path")?.file_id(), path)?
+                }
+                for i in 0..64 {
+                    let path = "note-$i.txt"
+                    require(std.sys.Fs.read_text("$dest/$path")? == "note $i"
+                        && std.sys.Fs.lstat("$src/$path")?.file_id() != std.sys.Fs.lstat("$dest/$path")?.file_id(), path)?
+                }
+            }
+            let _ = git(repo, src, ["worktree", "remove", "--force", "../source-try-one"])?
+            let _ = git(repo, src, ["branch", "-D", "try/one"])?
+            std.sys.Stdio.write_out("$extras,$round,$position,$program,$elapsed,$ready\n")?
+        }
+    }
+    require(fork_diff(repo, src, true)? == base.staged && fork_diff(repo, src, false)? == base.work, "donor changed")?
+}

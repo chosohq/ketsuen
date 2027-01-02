@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) exec bash scripts/build-apple "$@" ;;
+  Darwin-*) echo 'Use a native Apple Silicon terminal and the ARM64 Blood SDK.' >&2; exit 1 ;;
+  Linux-x86_64)
+    libc=$(getconf GNU_LIBC_VERSION 2>/dev/null || true)
+    if [[ ! $libc =~ ^glibc\ ([0-9]+)\.([0-9]+) ]] || (( BASH_REMATCH[1] < 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] < 33) )); then
+      exec env BLOOD_CPU=generic blood --frozen build --release -o git-ketsuen
+    fi ;;
+  MINGW*|MSYS*|CYGWIN*) exec env BLOOD_CPU=generic blood --frozen build --release -o git-ketsuen.exe ;;
+  *) exec blood --frozen build --release -o git-ketsuen ;;
+esac
+out=$PWD/git-ketsuen
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+mkdir -p "$stage/host/vendor/lib" "$stage/host/linux" "$stage/fast"
+cp linux/fast/*.blood pkg/sha1dc/sha1dc*.blood blood-lint.json "$stage/fast/"
+cp -R testdata "$stage/fast/"
+cp ./*.blood package.lock blood-lint.json "$stage/host/"
+cp -R pkg testdata "$stage/host/"
+cp linux/host/{package,single}.blood "$stage/host/"
+cp linux/host/clone.blood "$stage/host/linux/"
+cp linux/host/dispatch_tests.blood "$stage/host/"
+(
+  cd "$stage/fast"
+  export BLOOD_CPU=x86-64-v3
+  if [[ ${1:-} == --check ]]; then
+    blood --frozen check
+    blood --frozen lint --dead
+  fi
+  blood --frozen build sha1dc --release --emit staticlib --rt-prefix kfast \
+    --emit-header ../v3.h -o ../host/vendor/lib/libcheckv3.a
+)
+cd "$stage/host"
+export BLOOD_CPU=generic
+if [[ ${1:-} == --check ]]; then
+  export BLOOD_NO_VERDICT_CACHE=1
+  blood --frozen check
+  blood --frozen lint --dead
+  blood --frozen test --engine native --show-output -k 'dispatch:'
+  GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2 KETSUEN_TEST_V3=false blood --frozen test --engine native --show-output -k 'dispatch:'
+fi
+blood --frozen build --release -o "$out"

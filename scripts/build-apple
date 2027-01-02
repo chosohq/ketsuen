@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root=$PWD
+if [[ $(uname -s)-$(uname -m) != Darwin-arm64 ]]; then
+  echo 'The accelerated Apple build requires a native Apple Silicon host.' >&2
+  exit 1
+fi
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+rev=c3b7430d145ebedb7248e0b92a86780d14c8c211
+digest=b5b87eea7f4be87bf54194b66977b2acbd07c45679f7fc3d77572fec9adc9804
+archive=${KETSUEN_BLOOD_SOURCE:-}
+if [[ -z $archive ]]; then
+  archive="$stage/blood.tar.gz"
+  curl --retry 3 -fsSL "https://codeload.github.com/anomalyco/blood/tar.gz/$rev" -o "$archive"
+fi
+printf '%s  %s\n' "$digest" "$archive" | shasum -a 256 -c -
+mkdir "$stage/source" "$stage/app"
+tar -xzf "$archive" -C "$stage/source" --strip-components=1 "blood-$rev/std"
+cp apple/workspace.blood "$stage/source/"
+cp apple/sha1_blocks.blood "$stage/source/std/crypto/"
+cp apple/tasks_io.blood "$stage/source/std/"
+export BLOOD_CPU=apple-m1
+(
+  cd "$stage/source"
+  blood build --std-store "$stage/store"
+)
+cp ./*.blood package.lock blood-lint.json "$stage/app/"
+cp apple/workers.blood "$stage/app/"
+cp -R pkg testdata "$stage/app/"
+cp apple/sha1dc_backend.blood apple/apple_tests.blood "$stage/app/pkg/sha1dc/"
+cd "$stage/app"
+export BLOOD_STD_STORE="$stage/store"
+if [[ ${1:-} == --check ]]; then
+  export BLOOD_NO_VERDICT_CACHE=1
+  blood --frozen check
+  blood --frozen lint --dead
+  blood --frozen test --engine native --release --show-output
+fi
+blood --frozen build --release -o git-ketsuen
+./git-ketsuen doctor --json "$stage" | grep -q '"sha1_verifier":"apple-sha1"'
+mv git-ketsuen "$root/git-ketsuen"

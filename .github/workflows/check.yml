@@ -1,0 +1,240 @@
+name: Check
+
+on:
+  workflow_call:
+    inputs:
+      production:
+        type: boolean
+        default: false
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            sha: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            sha: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
+          - runner: macos-26
+            platform: macos-arm64
+            sha: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+    env:
+      BLOOD_CPU: ${{ matrix.platform == 'macos-arm64' && 'apple-m1' || 'generic' }}
+      BLOOD_NO_VERDICT_CACHE: '1'
+      BLOOD_TOOLCHAIN: local
+      TOOLCHAIN: https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-${{ matrix.platform }}
+      DIGEST: ${{ matrix.sha }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install verified Unix compiler
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --retry 3 -fsSL "$TOOLCHAIN.tar.gz" -o blood.tar.gz
+          echo "$DIGEST  blood.tar.gz" | shasum -a 256 -c -
+          mkdir sdk
+          tar -xzf blood.tar.gz -C sdk
+          echo "$RUNNER_TEMP/sdk" >> "$GITHUB_PATH"
+      - name: Check, prove, build and exercise the CLI
+        run: bash scripts/check
+      - name: Check private umask and Git permissions
+        run: |
+          umask 077
+          blood --frozen test --engine native --show-output
+          cd tools
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            KETSUEN_PROFILE=1 KETSUEN_TEST_APPLE=1 blood --frozen run -- --require-clone
+          else
+            blood --frozen run
+          fi
+      - name: Check for ARM SHA instructions in the Apple release
+        if: runner.os == 'macOS'
+        run: |
+          ./git-ketsuen doctor --json | grep -q '"sha1_verifier":"apple-sha1"'
+          otool -tv git-ketsuen > "$RUNNER_TEMP/instructions"
+          for op in sha1c sha1m sha1p sha1su0 sha1su1; do
+            grep -Ec "[[:space:]]${op}[.[:space:]]" "$RUNNER_TEMP/instructions"
+          done
+      - name: Verify real shared extents on XFS and Btrfs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xfsprogs btrfs-progs
+          cd tools
+          for fs in xfs btrfs; do
+            image="$RUNNER_TEMP/$fs.img"
+            truncate -s 1G "$image"
+            if [[ "$fs" == xfs ]]; then mkfs.xfs -q -m reflink=1 "$image"; else mkfs.btrfs -q "$image"; fi
+            export KETSUEN_TEST_DIR="$RUNNER_TEMP/$fs"
+            mkdir "$KETSUEN_TEST_DIR"
+            sudo mount -t "$fs" -o loop "$image" "$KETSUEN_TEST_DIR"
+            trap 'sudo umount "$KETSUEN_TEST_DIR"' EXIT
+            sudo chown "$(id -u)" "$KETSUEN_TEST_DIR"
+            findmnt "$KETSUEN_TEST_DIR"
+            blood --frozen run -- --require-clone
+            (umask 077; blood --frozen run -- --require-clone)
+            if [[ $(uname -m) == x86_64 ]]; then
+              GLIBC_TUNABLES=glibc.cpu.hwcaps=-AVX2 KETSUEN_PROFILE=1 KETSUEN_TEST_V3=false \
+                blood --frozen run -- --require-clone
+            fi
+            sudo umount "$KETSUEN_TEST_DIR"
+            trap - EXIT
+          done
+      - name: Verify release version
+        run: |
+          test "$(./git-ketsuen --version)" = "ketsuen $(awk -F'"' '/^    version:/ { print $2 }' package.blood)"
+      - name: Stage the tested Mac executable for signing
+        if: runner.os == 'macOS' && inputs.production
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: macos-unsigned-signing-input
+          path: git-ketsuen
+          if-no-files-found: error
+          retention-days: 1
+      - name: Bundle binary, documentation and license
+        if: runner.os != 'macOS' || !inputs.production
+        run: |
+          mkdir dist
+          tar -czf "dist/ketsuen-${{ matrix.platform }}.tar.gz" git-ketsuen README.md LICENSE NOTICE
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: runner.os != 'macOS' || !inputs.production
+        with:
+          name: ketsuen-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+
+  windows-x86_64:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      BLOOD_CPU: generic
+      BLOOD_NO_VERDICT_CACHE: '1'
+      BLOOD_TOOLCHAIN: local
+      TOOLCHAIN: https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64
+      DIGEST: 096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install verified Windows compiler
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest "$env:TOOLCHAIN.zip" -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:DIGEST) { throw 'Bad compiler checksum' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\sdk"
+          "$env:RUNNER_TEMP\sdk\bin" >> $env:GITHUB_PATH
+          "BLOOD_STD_STORE=$env:RUNNER_TEMP\sdk\share\blood\std-store" >> $env:GITHUB_ENV
+      - name: Check, prove, build and exercise the CLI
+        shell: bash
+        run: bash scripts/check
+      - name: Check ReFS block cloning on isolated virtual disks
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $version = (Select-String -Path package.blood -Pattern '^\s+version: "(.+)"').Matches.Groups[1].Value
+          if ((.\git-ketsuen.exe --version) -ne "ketsuen $version") { throw 'Version mismatch' }
+          Push-Location tools
+          try {
+            blood --frozen build --release -o "$env:RUNNER_TEMP\refs-runner.exe"
+            & ..\scripts\check-refs.ps1
+          } finally { Pop-Location }
+      - name: Cross-compile the Windows ARM64 CLI and integration runner
+        shell: bash
+        run: |
+          mkdir -p arm64/tools
+          blood --frozen build --release --target windows-arm64 -o arm64/git-ketsuen.exe
+          cd tools
+          blood --frozen build --release --target windows-arm64 -o ../arm64/tools/integration.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: windows-arm64-test-input
+          path: arm64/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ketsuen-windows-x86_64
+          path: |
+            git-ketsuen.exe
+            README.md
+            LICENSE
+            NOTICE
+          if-no-files-found: error
+
+  windows-arm64:
+    runs-on: windows-11-arm
+    needs: windows-x86_64
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: windows-arm64-test-input
+          path: .
+      - name: Verify ARM64 machine types and run native Git fixtures
+        working-directory: tools
+        shell: pwsh
+        run: |
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
+            throw 'Windows ARM64 host required'
+          }
+          foreach ($path in '..\git-ketsuen.exe', '.\integration.exe') {
+            $image = [IO.File]::ReadAllBytes((Resolve-Path $path))
+            $header = [BitConverter]::ToInt32($image, 0x3c)
+            if ([BitConverter]::ToUInt16($image, $header + 4) -ne 0xaa64) {
+              throw "$path is not an ARM64 executable"
+            }
+          }
+          .\integration.exe
+          if ($LASTEXITCODE -ne 0) { throw 'ARM64 fixture failure' }
+          $version = (Select-String -Path ..\package.blood -Pattern '^\s+version: "(.+)"').Matches.Groups[1].Value
+          if ((..\git-ketsuen.exe --version) -ne "ketsuen $version") { throw 'Version mismatch' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ketsuen-windows-arm64
+          path: |
+            git-ketsuen.exe
+            README.md
+            LICENSE
+            NOTICE
+          if-no-files-found: error
+
+  bundle:
+    name: Validate distribution
+    if: ${{ !inputs.production }}
+    needs: [native, windows-x86_64, windows-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: ketsuen-*
+          path: inputs
+      - name: Verify five tested binaries, package and checksum
+        run: bash scripts/package

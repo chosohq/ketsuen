@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set +x
+set -euo pipefail
+umask 077
+: "${APPLE_TEAM_ID:?}" "${APPLE_CERTIFICATE_P12_BASE64:?}" "${APPLE_CERTIFICATE_PASSWORD:?}"
+: "${APPLE_NOTARY_KEY_BASE64:?}" "${APPLE_NOTARY_KEY_ID:?}" "${APPLE_NOTARY_ISSUER_ID:?}"
+export -n APPLE_TEAM_ID APPLE_CERTIFICATE_P12_BASE64 APPLE_CERTIFICATE_PASSWORD
+export -n APPLE_NOTARY_KEY_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID
+[[ $APPLE_TEAM_ID =~ ^[A-Z0-9]{10}$ ]] || { echo 'Invalid Apple Team ID' >&2; exit 1; }
+
+cd "$(dirname "$0")/../signing-input"
+[[ -f git-ketsuen && -s git-ketsuen && ! -L git-ketsuen ]]
+test "$(lipo -archs git-ketsuen)" = arm64
+chmod 755 git-ketsuen
+
+stage=$(mktemp -d "$RUNNER_TEMP/sign-apple.XXXXXX")
+keychain="$stage/signing.keychain-db"
+trap '
+  if [[ -e $keychain ]]; then security delete-keychain "$keychain" || true; fi
+  rm -rf "$stage"
+' EXIT
+trap 'exit 1' HUP INT TERM
+
+printf '%s' "$APPLE_CERTIFICATE_P12_BASE64" | base64 --decode > "$stage/signing.p12"
+printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$stage/notary.p8"
+password=$(openssl rand -hex 32)
+security create-keychain -p "$password" "$keychain"
+security unlock-keychain -p "$password" "$keychain"
+security import "$stage/signing.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -T /usr/bin/codesign
+rm "$stage/signing.p12"
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+identity=$(security find-identity -v -p codesigning "$keychain" |
+  awk -v team="($APPLE_TEAM_ID)\"" '/"Developer ID Application: / && $NF == team {print $2}')
+if [[ ! $identity =~ ^[[:xdigit:]]{40}$ ]]; then
+  echo 'Expected one valid Developer ID Application identity for the configured team.' >&2
+  exit 1
+fi
+
+codesign --force --sign "$identity" --keychain "$keychain" --identifier io.github.chosohq.ketsuen \
+  --options runtime --timestamp git-ketsuen
+security delete-keychain "$keychain"
+codesign --verify --strict --verbose=2 git-ketsuen
+details=$(codesign --display --verbose=4 git-ketsuen 2>&1)
+if ! grep -Fqx "TeamIdentifier=$APPLE_TEAM_ID" <<< "$details" ||
+   ! grep -q '^Authority=Developer ID Application: ' <<< "$details" ||
+   ! grep -Eq 'flags=.*runtime' <<< "$details" ||
+   ! grep -Eq '^Timestamp=.+' <<< "$details"; then
+  echo 'Missing Developer ID, expected team, hardened runtime or secure timestamp.' >&2
+  exit 1
+fi
+
+zip -qX "$stage/submission.zip" git-ketsuen
+xcrun notarytool submit "$stage/submission.zip" --key "$stage/notary.p8" \
+  --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID" \
+  --wait --timeout 30m --output-format json | tee "$stage/result.json"
+if ! jq -e '.status == "Accepted"' "$stage/result.json" >/dev/null; then
+  echo 'Notarization was not accepted.' >&2
+  exit 1
+fi
+unzip -p "$stage/submission.zip" git-ketsuen | cmp - git-ketsuen
+for delay in 0 15 30; do
+  sleep "$delay"
+  if codesign --verify --strict --verbose=4 -R="notarized" --check-notarization git-ketsuen; then
+    exit 0
+  fi
+done
+exit 1

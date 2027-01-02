@@ -1,0 +1,143 @@
+namespace ketsuen
+
+priv shareable service Verifier {
+    fn selected_v3() -> bool
+    fn blocks(mut states: [sha1dc.CheckedSha1; 8], parts: [[u8]; 8]) -> bool
+}
+
+priv fn completed(code: u32, trap: i32) -> bool {
+    code == 1 && trap == 0
+}
+
+priv fn stream_workers(cores: u64, count: u64, limit: u64, apfs: bool) -> u64 {
+    let (overlap, ceiling) = if apfs { (10u64, 32u64) } else { (2u64, 12u64) }
+    let slots = std.num.min(limit / 12, ceiling)
+    let wanted = if cores <= 1 { 1u64 } else { std.num.min(cores, ceiling) * overlap }
+    std.num.max(1u64, std.num.min(std.num.min(slots, wanted), count / 8))
+}
+
+priv struct Stream {
+    priv index: u64
+    priv info: std.sys.Stat
+    priv left: u64
+    priv start: u64 = 0
+    priv bytes: std.bytes.Bytes
+}
+
+priv fn fill_stream(fd: std.os.Fd, file: Seed, mut stream: Stream, chunk: u64) -> bool
+    needs { std.os.Libc, std.sys.Fs } {
+    let old = stream.bytes.len()
+    let end = old + std.num.min(stream.left, chunk - old)
+    while stream.bytes.len() < end {
+        let cap = end - stream.bytes.len()
+        let n = if std.os.target() is .MacOs || cap >= 16384 {
+            std.sys.Fs.read_some_max(fd, mut stream.bytes, cap) ?? return false
+        } else {
+            stream.bytes.read_from_fd_upto(fd, cap) ?? return false
+        }
+        if n == 0 { return false }
+    }
+    stream.left -= end - old
+    unchanged_text(file.lf, stream.bytes.view_of()[old..])
+}
+
+priv fn close_streams(move fds: Vec<std.os.Fd>) needs { std.os.Libc } {
+    for fd in move fds { std.os.close_quiet(move fd) }
+}
+
+priv fn finish_stream(file: Seed, temp: str, stream: Stream, move state: sha1dc.CheckedSha1,
+    mut rows: Vec<(u64, std.sys.CStat)>) needs { std.os.Libc } {
+    let oid = [0u8; 20]
+    if (std.enc.hex_decode(file.oid, mut oid) ?? 0) != 20 || !matches_checked(sha1dc.dc_finish(move state), oid) { return }
+    let raw = std.os.lstat(at(temp, file.name)) ?? return
+    if stable_clone(file, stream.info, std.sys.stat_meta(raw), false) { rows.push((stream.index, raw)) }
+}
+
+priv fn stage_streams(root: str, temp: str, files: Vec<Seed>, run: () -> Option<(u64, u64, bool)> fails E)
+    -> Vec<(u64, std.sys.CStat)> needs { Verifier, Native, std.os.Libc, std.sys.Fs } fails E {
+    let rows: Vec<(u64, std.sys.CStat)> = []
+    let fds = Vec.with_capacity<std.os.Fd>(8)
+    defer close_streams(move fds)
+    let streams = Vec.with_capacity<Stream>(8)
+    let states = sha1dc.fresh_streams()
+    let chunk = if std.os.target() is .Linux { 262144u64 } else { 131072u64 }
+    let spare = Vec.with_capacity<std.bytes.Bytes>(8)
+    let next: u64 = 0
+    let end: u64 = 0
+    let batched = false
+    let done = false
+    while !done || !streams.is_empty() {
+        while !done && streams.len() < 8 {
+            if next == end {
+                let .Some((first, limit, batch)) = run()? else {
+                    done = true
+                    break
+                }
+                next = first
+                end = limit
+                batched = batch
+            }
+            let index = next
+            next += 1
+            let file = files[index]
+            if !batched && file.sample != index { continue }
+            file.batched = batched
+            let .Some(fd) = open_clone(root, at(temp, file.name), file) ?? .None else { continue }
+            let .Some(info) = inspect_clone(fd, file) ?? .None else {
+                std.os.close_quiet(move fd)
+                continue
+            }
+            let bytes = spare.pop() ?? std.bytes.Bytes.with_capacity(chunk)
+            bytes.clear()
+            bytes.push_str("blob ")
+            bytes.push_u64(info.len)
+            bytes.push_byte(0)
+            streams.push(Stream { index, info, left: info.len, bytes: move bytes })
+            fds.push_linear(move fd)
+        }
+        let size = chunk
+        let i = streams.len()
+        while i > 0 {
+            i -= 1
+            let file = files[streams[i].index]
+            let valid = !states[i].is_rejected() && (streams[i].left == 0 || streams[i].bytes.len() == chunk
+                || fill_stream(fds.view_linear()[i], file, mut streams[i], chunk))
+            let bytes = streams[i].bytes.view_of()[streams[i].start..]
+            if valid && bytes.len >= 64 && !done {
+                size = std.num.min(size, bytes.len - bytes.len % 64)
+                continue
+            }
+            if valid {
+                sha1dc.dc_update(mut states[i], bytes)
+                streams[i].bytes.clear()
+                streams[i].start = 0
+                if streams[i].left > 0 { continue }
+            }
+            let state = std.mem.replace(mut states[i], sha1dc.CheckedSha1.new())
+            if valid { finish_stream(file, temp, streams[i], move state, mut rows) }
+            if i + 1 < streams.len() {
+                states[i] = std.mem.replace(mut states[streams.len() - 1], sha1dc.CheckedSha1.new())
+            }
+            std.os.close_quiet(fds.swap_remove(i) ?? return rows)
+            let stream = streams.swap_remove(i) ?? return rows
+            spare.push(move stream.bytes)
+        }
+        if streams.len() < 8 { continue }
+        let parts: [[u8]; 8] = [""; 8]
+        for j in 0..8 {
+            let start = streams[j].start
+            parts[j] = streams[j].bytes.view_of()[start..start + size]
+        }
+        if !Verifier.blocks(mut states, parts) {
+            for j in 0..8 { sha1dc.dc_update(mut states[j], parts[j]) }
+        }
+        for j in 0..8 {
+            streams[j].start += size
+            if streams[j].start == streams[j].bytes.len() {
+                streams[j].start = 0
+                streams[j].bytes.clear()
+            }
+        }
+    }
+    rows
+}

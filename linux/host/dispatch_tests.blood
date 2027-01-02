@@ -1,0 +1,53 @@
+namespace ketsuen
+
+test "dispatch: actual selection matches the enabled leaves" {
+    provide { Cpu, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let target = provide { std.Unsafe } { detect() }
+        let fast = target == .X86_64_v3
+        std.sys.Stdio.eprintln("v3 selected=$fast")
+        provide { AutoVerifier(target) } { assert Verifier.selected_v3() == fast }
+        if std.sys.Env.var("KETSUEN_TEST_V3") is .Some(value) { assert value == "$fast" }
+    }
+}
+
+test "dispatch: checked groups commit together or leave every lane unchanged" {
+    provide { Cpu, std.sys.SystemFs } {
+        let target = provide { std.Unsafe } { detect() }
+        provide { AutoVerifier(target) } {
+            let data = [0u8; 4096]
+            for i in 0..data.len() { data[i] = (i * 37 + i / 127).to_u8() }
+            let parts: [[u8]; 8] = [""; 8]
+            let states = sha1dc.fresh_streams()
+            for lane in 0..8 {
+                let start = lane * 193
+                sha1dc.dc_update(mut states[lane], data[start..start + lane * 64])
+                parts[lane] = data[start + lane * 64..start + lane * 64 + 1024]
+            }
+            assert Verifier.blocks(mut states, parts)
+            if Verifier.selected_v3() { assert Cpu.trap() == 0 }
+            parts[7] = data[..63]
+            assert !Verifier.blocks(mut states, parts)
+            for lane in 0..8 {
+                let start = lane * 193
+                let end = start + lane * 64 + 1024
+                let state = std.mem.replace(mut states[lane], sha1dc.CheckedSha1.new())
+                sha1dc.dc_update(mut state, data[end..end + 59])
+                assert sha1dc.dc_finish(move state) == .Some(std.crypto.sha1(data[start..end + 59]))
+            }
+            for name in ["shattered-prefix", "sha-mbles-1"] {
+                let sample = std.sys.Fs.read("testdata/$name.bin")?
+                for lane in 0..8 {
+                    let inputs: [[u8]; 8] = [data[..sample.len()]; 8]
+                    inputs[lane] = sample.view_of()
+                    assert !Verifier.blocks(mut states, inputs)
+                    if Verifier.selected_v3() { assert Cpu.trap() == 0 }
+                    for i in 0..8 {
+                        let state = std.mem.replace(mut states[i], sha1dc.CheckedSha1.new())
+                        assert !state.is_rejected()
+                        assert sha1dc.dc_finish(move state) == .Some(std.crypto.sha1(""))
+                    }
+                }
+            }
+        }
+    }
+}

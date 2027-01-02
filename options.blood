@@ -1,0 +1,61 @@
+namespace ketsuen
+
+priv struct Add {
+    priv path: str
+    priv lock: bool = false
+    priv quiet: bool = false
+    priv options: Vec<str> = []
+}
+
+priv fn parse_add(move args: Vec<str>) -> Option<Add> {
+    let plan = Add { path: "" }
+    let positional = false
+    let value = false
+    let reason = false
+    let count: u64 = 0
+    for arg in move args {
+        if value {
+            value = false
+        } else if !positional && arg == "--" {
+            positional = true
+        } else if !positional && arg.starts_with("-") && arg != "-" {
+            match arg {
+                "--lock" => plan.lock = true,
+                "--reason" => {
+                    reason = true
+                    value = true
+                },
+                "-b" | "-B" => value = true,
+                "-q" | "--quiet" => plan.quiet = true,
+                "--checkout" => continue,
+                "-f" | "-ff" | "--force" | "-d" | "--detach" | "--track" | "--no-track"
+                | "--guess-remote" | "--no-guess-remote" | "--relative-paths" | "--no-relative-paths" => {},
+                _ => {
+                    if arg.starts_with("--reason=") {
+                        reason = true
+                    } else if !arg.starts_with("-b") && !arg.starts_with("-B") {
+                        return .None
+                    }
+                },
+            }
+        } else {
+            if count == 0 { plan.path = arg.clone() }
+            count += 1
+        }
+        plan.options.push(move arg)
+    }
+    if value || count == 0 || count > 2 || plan.path.is_empty() || (reason && !plan.lock) {
+        return .None
+    }
+    .Some(move plan)
+}
+
+priv fn creation_args(locked: bool, move options: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = ["worktree", "add", "--no-checkout"]
+    if !locked {
+        args.push("--lock")
+        args.push("--reason=initializing")
+    }
+    args.append_move(move options)
+    args
+}

@@ -1,0 +1,125 @@
+namespace ketsuen
+
+priv fn git_command(dir: str, move args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command("git")
+    cmd.cwd = dir.clone()
+    cmd.args = move args
+    cmd
+}
+
+priv fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code { code } => code,
+        .Signal { number } => 128 + (number & 127),
+        .Unknown => 1,
+    }
+}
+
+priv fn streams() -> std.sys.SpawnOptions {
+    .{ stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+}
+
+priv fn passthrough() -> u8 needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    forward_worktree(0)?
+}
+
+priv fn forward_worktree(workers: u64) -> u8 needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let words: Vec<std.bytes.Bytes> = []
+    let prefix: Vec<str> = ["git"]
+    if workers > 1 { prefix.append_move(["-c", "checkout.workers=$workers"]) }
+    prefix.push("worktree")
+    for arg in prefix {
+        let word = std.bytes.Bytes.new()
+        word.push_str(arg)
+        words.push(move word)
+    }
+    words.append_move(std.os.args_bytes())
+    let cmd = std.sys.RawCommand.new(move words)
+    exit_code(std.sys.run_raw_inherit(cmd, streams())?)
+}
+
+priv fn run(dir: str, move args: Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(git_command(dir, move args), streams())?
+    exit_code(std.sys.IoChild.wait(move child)?)
+}
+
+priv fn query(dir: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    capture_git(git_command(dir, move args))?
+}
+
+priv fn capture_git(cmd: std.sys.Command) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let output = std.sys.run_bytes(cmd, 268435456)?
+    if output.truncated || exit_code(output.status) != 0 {
+        fail std.sys.io(.Invalid, "git ${cmd.args[0]}: ${std.text.from_utf8_lossy(output.stderr).trim()}")
+    }
+    std.Vec.into_str(move output.stdout) catch {
+        std.Malformed { .. } => fail std.sys.io(.Invalid, "non-UTF-8 output from git ${cmd.args[0]}"),
+    }
+}
+
+priv fn line(dir: str, move args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let text = query(dir, move args)?
+    std.text.strip_suffix(text, "\n") ?? move text
+}
+
+priv fn worktree_root(dir: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    line(dir, ["rev-parse", "--show-toplevel"])?
+}
+
+priv fn same_directory(left: str, right: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let first = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(left))?
+    let second = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(right))?
+    first.kind == .Dir && first.file_id().is_some() && first.file_id() == second.file_id()
+}
+
+priv fn linked_root(source: str, path: str) -> str
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let dest = worktree_root(path)?
+    if !same_directory(dest, path)? || same_directory(dest, source)?
+        || !same_directory(common_dir(source)?, common_dir(dest)?)? {
+        fail std.sys.io(.Invalid, "expected a different worktree root of this repository: $path")
+    }
+    dest
+}
+
+priv fn common_dir(dir: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    line(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?
+}
+
+priv struct Checkout {
+    priv root: str
+    priv common: str
+    priv hooks: str
+    priv head: str
+    priv admin: str
+}
+
+priv fn inspect(dir: str) -> Checkout needs { std.sys.Process } fails { std.sys.IoError } {
+    let text = query(dir, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
+        "--git-path", "hooks", "--absolute-git-dir", "--verify", "HEAD^{commit}"])?
+    let fields = text.lines()
+    if fields.len() != 5 || (fields[4].len() != 40 && fields[4].len() != 64) {
+        fail std.sys.io(.Invalid, "ambiguous worktree metadata")
+    }
+    let head = fields.pop() ?? ""
+    let admin = fields.pop() ?? ""
+    let hooks = fields.pop() ?? ""
+    let common = fields.pop() ?? ""
+    let root = fields.pop() ?? ""
+    Checkout { root, common, hooks, head, admin }
+}
+
+priv fn supported(version: str) -> bool {
+    if !version.starts_with("git version ") { return false }
+    let parts = version.split_views(".")
+    if parts.len() < 2 { return false }
+    let major = std.num.parse_u64(parts[0][12..]) ?? 0
+    major > 2 || (major == 2 && (std.num.parse_u64(parts[1]) ?? 0) >= 36)
+}
+
+priv fn redirected() -> bool needs { std.sys.Env } {
+    for name in ["GIT_DIR", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_WORK_TREE"] {
+        if std.sys.Env.var_bytes(name).is_some() { return true }
+    }
+    false
+}

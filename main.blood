@@ -1,0 +1,103 @@
+namespace ketsuen
+
+priv const HELP: str = """
+Ketsuen 0.1.0 — independent Git worktrees, shared disk blocks
+
+Usage: git ketsuen <command> [options]
+
+  add [git options] <path> [commit]   Create a worktree; clone unchanged files when possible
+  fork -b <new-branch> [path]         Copy staged and unstaged work at HEAD
+  fork --detach <path>                Copy unfinished work without a branch
+       [--untracked] [--include <ignored-dir>]... [--print-path]
+  prepare <standby>                  Build a detached checkout ahead of time
+  take <standby> <destination>       Move a prepared checkout into use at current HEAD
+  include [--dry-run] <path>         Bring across missing ignored files from .worktreeinclude
+  doctor [--json] [directory]         Test block cloning and independent writes on that volume
+  list, move, remove, ...             Forward directly to git worktree
+
+Set KETSUEN_STATS=1 for JSON counts on stderr. KETSUEN_NATIVE=1 bypasses managed add.
+Set KETSUEN_VERIFY_GIT=1 to recheck staged samples with Git before publication.
+Use git worktree -h for Git's complete option list.
+"""
+
+priv fn usage_error(text: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: git ketsuen $text")
+    2
+}
+
+priv fn include_command(args: Vec<str>, stats: bool) -> u8
+    needs { Native, std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let preview = args.len() == 2 && args[0] == "--dry-run"
+    if (!preview && args.len() != 1) || args[args.len() - 1] == "--dry-run" {
+        return usage_error("include [--dry-run] <path>")
+    }
+    if redirected() { fail std.sys.io(.Invalid, "unset Git directory and index overrides before include") }
+    let root = worktree_root("")?
+    let dest = linked_root(root, args[args.len() - 1])?
+    let report = Report {}
+    let clone = !preview && (can_clone(root, dest) ?? false)
+    let planned = include_files(root, dest, preview, clone, mut report)?
+    if preview {
+        std.sys.Stdio.write_out("${std.json.encode(planned)}\n")?
+    } else if !stats {
+        std.sys.Stdio.eprintln("ketsuen: ${report.included} included (${report.copied} copied), ${report.skipped} skipped, ${report.failed} failed")
+    }
+    if stats { print_stats(report) }
+    if report.failed > 0 { 1 } else { 0 }
+}
+
+priv fn dispatch() -> u8
+    needs { Verifier, Native, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let command = std.sys.Env.arg(0) ?? "--help"
+    if command == "-h" || command == "--help" {
+        std.sys.Stdio.write_out("$HELP\n")?
+        return 0
+    }
+    if command == "-V" || command == "--version" {
+        std.sys.Stdio.write_out("ketsuen 0.1.0\n")?
+        return 0
+    }
+    match command {
+        "add" | "fork" | "include" | "doctor" | "prepare" | "take" => {},
+        _ => return passthrough()?,
+    }
+    let args: Vec<str> = []
+    while std.sys.Env.arg_bytes(args.len() + 1) is .Some(word) {
+        let arg = std.bytes.Bytes.into_str(move word) catch {
+            std.Malformed { .. } => {
+                if command == "fork" { return usage_error("fork requires UTF-8 arguments") }
+                return passthrough()?
+            },
+        }
+        args.push(move arg)
+    }
+    let stats = std.sys.Env.var("KETSUEN_STATS") == .Some("1")
+    match command {
+        "doctor" => doctor(args)?,
+        "include" => include_command(args, stats)?,
+        "prepare" => prepare(args)?,
+        "take" => take_ready(args)?,
+        "fork" => fork_command(move args)?,
+        "add" => {
+            if std.sys.Env.var("KETSUEN_NATIVE") != .Some("1") {
+                if parse_add(move args) is .Some(plan) {
+                    return add(move plan, stats)?
+                }
+            }
+            passthrough()?
+        },
+        _ => passthrough()?,
+    }
+}
+
+priv fn run_cli() -> u8
+    needs { Verifier, Native, std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } {
+    dispatch() catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("ketsuen: $path: ${kind.message()}")
+            1
+        },
+    }
+}

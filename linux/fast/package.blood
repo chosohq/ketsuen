@@ -1,0 +1,8 @@
+Package {
+    name: "sha1dc"
+    version: "0.1.0"
+    toolchain: "0.0.28"
+    caps: []
+    test_caps: [.Fs]
+    ffi: Ffi { symbols: ["ketsuen_check_v3"] }
+}

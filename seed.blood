@@ -1,0 +1,295 @@
+namespace ketsuen
+
+priv const PLAIN: str = ":(attr:!filter !ident !working-tree-encoding !eol !crlf !text)"
+priv const LF: str = ":(attr:!filter !ident !working-tree-encoding eol=lf !crlf)"
+
+@derive(Copy)
+priv struct Seed {
+    priv name: view str
+    priv oid: view str
+    priv mode: u32
+    priv executable: bool
+    priv sample: u64
+    priv lf: bool
+    priv batched: bool = false
+    priv discard: bool = false
+    priv copy_bytes: bool = false
+}
+
+priv fn compatible(dir: str) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = git_command(dir, ["config", "--get-regexp", "^core\\.(sparsecheckout|autocrlf|eol|ignorestat)$"])
+    let out = std.sys.Process.run_status(cmd)?
+    if exit_code(out.status) == 1 { return true }
+    if exit_code(out.status) != 0 { return false }
+    for row in std.text.ascii_lower_str(out.stdout).lines() {
+        match row {
+            "core.sparsecheckout false" | "core.autocrlf false" | "core.eol lf"
+            | "core.ignorestat false" | "" => {},
+            _ => return false,
+        }
+    }
+    true
+}
+
+priv fn regular(header: str) -> bool {
+    (header.starts_with("H 100644 ") || header.starts_with("H 100755 ")) && header.ends_with(" 0")
+}
+
+priv fn can_seed(ordinary: bool, same_entry: bool, safe: bool) -> bool {
+    ordinary && same_entry && safe
+}
+
+priv fn group_only(source: str, target: str, split: u64) -> bool {
+    if split != 51 || source.len() != target.len() || target.len() <= split + 1 { return false }
+    regular(target[..split]) && source[..9] == target[..9] && source[split - 2..] == target[split - 2..] && source != target
+}
+
+priv fn verified(actual: str, expected: str) -> bool {
+    (expected.len() == 40 || expected.len() == 64) && actual == expected
+}
+
+priv fn candidates(dir: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { return query(dir, ["ls-files", "-z", "-v", "--stage", "--", PLAIN])? }
+    query(dir, ["ls-files", "-z", "-v", "--stage", "--", PLAIN, LF])?
+}
+
+priv struct Inventory {
+    priv source: str
+    priv text: str
+    priv entries: str
+}
+
+priv fn listing(dest: str) -> (str, str)
+    needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    all {
+        candidates(dest)?,
+        query(dest, ["ls-files", "-z", "--", LF])?,
+    }
+}
+
+priv fn target_listing(dest: str) -> (str, str)
+    needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let _ = query(dest, ["read-tree", "HEAD"])?
+    listing(dest)?
+}
+
+priv fn matching_plan(input: Inventory, entries: str, text: str) -> bool {
+    input.entries == entries && input.text == text
+}
+
+priv fn confirm_target(dest: str, index: str, input: Inventory) -> Option<std.sys.Stat>
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let _ = query(dest, ["read-tree", "HEAD"])?
+    let original = std.sys.Fs.lstat(index)?
+    let (entries, text) = listing(dest)?
+    if !matching_plan(input, entries, text) { return .None }
+    .Some(original)
+}
+
+priv fn plan_files(root: str, input: Inventory, temp: str, provisional: bool, across: bool) -> Vec<Seed> from { input }
+    needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError } {
+    let entries = input.source.split_views("\0")
+    let normalized = input.text.split_views("\0")
+    let line: u64 = 0
+    let cursor: u64 = 0
+    let shared = std.SecureMap.new<str, u64>()?
+    let files: Vec<Seed> = []
+    let plain = checkout_mode(at(temp, "plain"), 438)?
+    let exec = checkout_mode(at(temp, "exec"), 511)?
+    let previous: view str = ""
+    for row in input.entries.split_views("\0") {
+        let split = row.find("\t") catch { NotFound { .. } => continue }
+        let name: view str = row[split + 1..]
+        let header = row[0..split]
+        while cursor < entries.len() {
+            let item = entries[cursor]
+            let tab = item.find("\t") catch { NotFound { .. } => break }
+            if item[tab + 1..] >= name { break }
+            cursor += 1
+        }
+        let same = provisional || (cursor < entries.len() && entries[cursor] == row)
+        let discard = !same && across && cursor < entries.len() && group_only(entries[cursor], row, split)
+        if !can_seed(regular(header), same || discard, safe_name(name))
+            || name.contains("\n") || name.contains("\r") || (split != 51 && split != 75) { continue }
+        let parent: view str = name[0..(std.text.rfind(name, "/") ?? 0)]
+        if !(std.os.target() is .MacOs) && parent != previous {
+            if !(parents(root, name, false, previous) ?? false) || !parents(temp, name, true, previous)? { continue }
+            previous = parent
+        }
+        let executable = header.starts_with("H 100755 ")
+        let mode = if executable { exec } else { plain }
+        let oid: view str = row[9..split - 2]
+        while line < normalized.len() && normalized[line] < name { line += 1 }
+        let lf = line < normalized.len() && normalized[line] == name
+        let sample = if lf || discard { files.len() } else { shared.get_view_str(header) ?? files.len() }
+        if !lf && !discard && sample == files.len() { shared.insert(header.clone(), sample) }
+        files.push(Seed { name, oid, mode, executable, sample, lf, discard })
+    }
+    files
+}
+
+priv fn verify_with_git(dest: str, temp: str, files: Vec<Seed>, mut staged: Vec<Option<std.sys.CStat>>)
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let folder = temp[dest.len() + 1..]
+    let names = std.bytes.Bytes.new()
+    let batch: Vec<u64> = []
+    for i in 0..files.len() {
+        if staged[i].is_none() { continue }
+        batch.push(i)
+        names.push_str("$folder/${files[i].name}\n")
+    }
+    if batch.is_empty() { return }
+    let cmd = git_command(dest, ["hash-object", "--no-filters", "--stdin-paths"])
+    let child = std.sys.spawn_stdin(cmd)?
+    child.write_all(names.view_of()) catch {
+        e => {
+            std.sys.PipeChild.abort(move child)
+            fail e
+        },
+    }
+    let result = std.sys.PipeChild.close(move child)?
+    let ids = result.stdout.lines()
+    if exit_code(result.status) != 0 || ids.len() != batch.len() {
+        fail std.sys.io(.Invalid, "git hash-object: ${result.stderr.trim()}")
+    }
+    for n in 0..batch.len() {
+        let i = batch[n]
+        if !verified(ids[n], files[i].oid) { staged[i] = .None }
+    }
+}
+
+priv fn publish_tree(temp: str, dest: str) needs { std.sys.Fs, Native } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(temp)? {
+        let from = at(temp, entry.name)
+        let to = at(dest, entry.name)
+        if !move_new(from, to) { fail std.sys.io(.Invalid, "cannot exclusively install $to") }
+    }
+}
+
+priv fn profile_step(mut last: u64, phase: str) needs { std.sys.Stdio } {
+    if last == 0 { return }
+    let now = std.perf.now_ns()
+    std.sys.Stdio.eprintln("ketsuen: $phase ${(now - last) / 1000} us")
+    last = now
+}
+
+priv fn seed(current: Checkout, target: Checkout, mut report: Report) -> Option<(std.sys.Stat, Hints)>
+    needs { Verifier, std.sys.Process, std.sys.Fs, std.sys.Random, std.sys.Stdio, std.sys.Env, Native, std.os.Libc, std.tasks.Tasks }
+    fails { std.sys.IoError } {
+    let root = current.root
+    let dest = target.root
+    let last = if std.sys.Env.var("KETSUEN_PROFILE") == .Some("1") { std.perf.now_ns() } else { 0u64 }
+    let (source_ok, dest_ok) = all { compatible(root)?, compatible(dest)? }
+    if !source_ok || !dest_ok { return .None }
+    let parallel = !(std.os.target() is .Windows) && current.head == target.head && target.head.len() == 40
+        && index_entries(current.admin) >= 256 && std.tasks.Tasks.width() > 1
+    let input = if parallel {
+        let (entries, text) = listing(root)?
+        Inventory { source: "", entries, text }
+    } else {
+        let (source, (entries, text)) = all { candidates(root)?, target_listing(dest)? }
+        Inventory { source, entries, text }
+    }
+    let index = at(target.admin, "index")
+    let temp = scratch(dest)?
+    defer clear_scratch(temp)
+    let across = std.os.target() is .MacOs && sha1dc.consecutive_blocks() && current.head != target.head
+        && target.head.len() == 40
+    let files = plan_files(root, input, temp, parallel, across)?
+    if files.is_empty() { return .None }
+    profile_step(mut last, "inventory")
+    if last != 0 && std.os.target() is .Linux && files.len() >= 8 && target.head.len() == 40 {
+        std.sys.Stdio.eprintln("ketsuen: v3 selected=${Verifier.selected_v3()}")
+    }
+    let (original, staged) = if parallel && std.os.target() is .Linux {
+        let (before, rows) = all { confirm_target(dest, index, input)?, stage_files(root, temp, files) }
+        let .Some(stat) = before else { return .None }
+        (stat, move rows)
+    } else if std.os.target() is .MacOs && (parallel || across || (files.len() >= 8 && target.head.len() == 40)) {
+        if last != 0 {
+            std.sys.Stdio.eprintln("ketsuen: consecutive SHA-1=${sha1dc.consecutive_blocks()}")
+        }
+        let (before, (groups, rows)) = if parallel {
+            all {
+                confirm_target(dest, index, input)?,
+                stage_pipeline(root, temp, files)?,
+            }
+        } else {
+            (Option.Some(std.sys.Fs.lstat(index)?), stage_pipeline(root, temp, files, across)?)
+        }
+        let .Some(stat) = before else { return .None }
+        for batch in groups {
+            for i in batch.first..batch.end {
+                files[i].sample = i
+                files[i].batched = true
+            }
+        }
+        (stat, move rows)
+    } else {
+        let before = std.sys.Fs.lstat(index)?
+        if std.os.target() is .MacOs { batch_directories(root, temp, mut files)? }
+        profile_step(mut last, "directories")
+        (before, stage_files(root, temp, files))
+    }
+    profile_step(mut last, "workers")
+    if std.sys.Env.var("KETSUEN_VERIFY_GIT") == .Some("1") {
+        verify_with_git(dest, temp, files, mut staged)?
+        profile_step(mut last, "Git verification")
+    }
+    if !staged.any({ entry => entry.is_some() }) { return .None }
+    for i in 0..files.len() {
+        let file = files[i]
+        if file.discard { continue }
+        if file.sample == i {
+            if staged[i] is .Some(raw) {
+                if (std.os.target() is .Windows || !file.name.contains("/"))
+                    && std.sys.stat_meta(raw) != std.sys.Fs.lstat(at(temp, file.name))? {
+                    fail std.sys.io(.Invalid, "clone changed during verification: ${file.name}")
+                }
+            } else {
+                let path = at(temp, file.name)
+                if std.sys.Fs.exists(path)? { discard_staged(path)? }
+            }
+        } else if staged[file.sample] is .Some(sample) {
+            let source = at(temp, files[file.sample].name)
+            let copy = at(temp, file.name)
+            if std.sys.stat_meta(sample) != std.sys.Fs.lstat(source)? {
+                fail std.sys.io(.Invalid, "verified sample changed: $source")
+            }
+            if clone_file(source, copy, file.mode, true)? {
+                let raw = std.os.lstat(copy) catch { std.os.Errno { code } => fail std.sys.io_of(code, copy) }
+                let info = std.sys.stat_meta(raw)
+                if std.sys.stat_meta(sample) != std.sys.Fs.lstat(source)? || info.kind != .File
+                    || info.len != std.sys.stat_meta(sample).len || info.nlink != 1 {
+                    fail std.sys.io(.Invalid, "verified sample changed: $source")
+                }
+                staged[i] = .Some(raw)
+            } else if std.sys.Fs.exists(copy)? { discard_staged(copy)? }
+        }
+    }
+    if std.os.target() is .Windows {
+        for i in 0..files.len() {
+            let name = files[i].name
+            if staged[i].is_some() && (!parents(dest, name, true)? || !publish(at(temp, name), at(dest, name))?) {
+                fail std.sys.io(.Invalid, at(dest, name))
+            }
+        }
+    } else {
+        publish_tree(temp, dest)?
+    }
+    for i in 0..files.len() {
+        if staged[i] is .Some(raw) {
+            report.tracked += 1
+            report.tracked_bytes += std.sys.stat_meta(raw).len
+            if files[i].batched { report.batched += 1 }
+        }
+    }
+    if !(std.os.target() is .Windows) {
+        if hint_file(target, files, staged) is .Some(data) {
+            profile_step(mut last, "publish and stat cache")
+            return .Some((original, move data))
+        }
+    }
+    let _ = query(dest, ["update-index", "-q", "--ignore-missing", "--really-refresh"])?
+    .None
+}

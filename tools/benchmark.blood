@@ -1,0 +1,71 @@
+namespace ketsuen.tools
+
+priv fn measure(repo: Fixture, program: str) -> (u64, u64, u64)
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args: Vec<str> = []
+    if program == "git" { args.push("worktree") }
+    let setup = std.perf.now_ns()
+    if program == "take" {
+        let _ = cli(repo, ["prepare", "../standby"])?
+        args.append_move(["take", "../standby", "../bench"])
+    } else {
+        args.append_move(["add", "-q", "--detach", "../bench"])
+    }
+    let start = std.perf.now_ns()
+    let executable = if program == "take" { repo.cli } else { program }
+    let output = success(invoke(repo, repo.source, executable, move args)?)?
+    let elapsed = std.perf.now_ns() - start
+    let status = git(repo, "${repo.base}/bench", ["status", "--porcelain", "--untracked-files=no"])?
+    let ready = std.perf.now_ns() - start
+    require(status.is_empty(), "benchmark checkout is not clean")?
+    if program == repo.cli && output.stderr.contains("falling back") {
+        fail std.sys.io(.Invalid, "unexpected fallback: ${output.stderr}")
+    }
+    let _ = git(repo, repo.source, ["worktree", "remove", "../bench"])?
+    (elapsed / 1000, ready / 1000, (start - setup) / 1000)
+}
+
+priv fn benchmark(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let small = std.os.args().contains("--small")
+    let unique = std.os.args().contains("--unique")
+    let large = std.os.args().contains("--large")
+    if !small {
+        let block = std.text.repeat("0123456789abcdef", 262144)
+        let files: u64 = if large { 512 } else { 32 }
+        for i in 0..files {
+            let path = "${repo.source}/large-$i"
+            std.sys.write_text(path, block)?
+            if unique { overwrite(path, "unique-$i")? }
+        }
+    }
+    let count: u64 = if small { 4096 } else { 256 }
+    for i in 0..count { std.sys.write_text("${repo.source}/small-$i", "file $i\n")? }
+    commit(repo, "checkout benchmark")?
+    let diagnosis = cli(repo, ["doctor", "--json"])?
+    std.sys.Stdio.write_out(diagnosis.stdout)?
+    let programs: Vec<str> = ["git", repo.cli.clone()]
+    if std.os.args().contains("--standby") { programs.push("take") }
+    if std.sys.which("git-coworktree", .BinaryOnly) is .Some(path) { programs.push(move path) }
+    let samples = Vec.filled<Vec<u64>>(programs.len(), [])
+    let totals = Vec.filled<Vec<u64>>(programs.len(), [])
+    let setup: Vec<u64> = []
+    for round in 0..8 {
+        for offset in 0..programs.len() {
+            let i = (round + offset) % programs.len()
+            let (elapsed, ready, prep) = measure(repo, programs[i])?
+            if round > 0 {
+                if programs[i] == "take" { setup.push(prep) }
+                samples[i].push(elapsed)
+                totals[i].push(ready)
+            }
+        }
+    }
+    setup.sort()
+    if !setup.is_empty() { std.sys.Stdio.write_out("prepare: ${setup[3]} μs ${std.json.encode(setup)}\n")? }
+    for i in 0..programs.len() {
+        samples[i].sort()
+        totals[i].sort()
+        std.sys.Stdio.write_out("${programs[i]}: add ${samples[i][3]} μs ${std.json.encode(samples[i])}; with status ${totals[i][3]} μs ${std.json.encode(totals[i])}\n")?
+    }
+}

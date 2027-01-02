@@ -1,0 +1,7 @@
+namespace ketsuen
+
+priv fn pipeline_workers<T: std.Portable>(width: u64, forked: bool, worker: |u64| -> T from {})
+    -> Vec<T> needs { std.tasks.Tasks } {
+    if forked && width > 1 { return std.tasks.io_workers(width, worker) }
+    std.tasks.for_n_bounded(width, 32, worker)
+}

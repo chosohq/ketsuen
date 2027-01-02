@@ -1,0 +1,4 @@
+Workspace {
+    members: [".", "pkg/cpudispatch", "pkg/sha1dc"]
+    toolchain: "0.0.28"
+}

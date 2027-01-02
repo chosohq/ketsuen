@@ -1,0 +1,126 @@
+namespace sha1dc
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn checked_parts(a: [u8], b: [u8]) -> Option<[u8; 20]> {
+    let h = CheckedSha1 {}
+    dc_update(mut h, a)
+    dc_update(mut h, b)
+    dc_finish(move h)
+}
+
+test "checked SHA-1 agrees with Blood across block and padding boundaries" {
+    let data = [0u8; 260]
+    for i in 0..data.len() { data[i] = (i * 37 + 17).to_u8() }
+    for n in 0..=data.len() {
+        let expected = std.crypto.sha1(data[..n])
+        for split in 0..=n {
+            assert checked_parts(data[..split], data[split..n]) == .Some(expected)
+        }
+    }
+    let digits = std.text.repeat("0123456789", 100000)
+    let h = CheckedSha1 {}
+    for i in 0..1000 { dc_update(mut h, digits[i * 1000..i * 1000 + 1000]) }
+    assert dc_finish(move h) == .Some(std.crypto.sha1(digits))
+}
+
+test "checked SHA-1 refuses Git's SHAttered and SHA-mbles samples at every input split" {
+    provide { std.sys.SystemFs } {
+        for name in ["shattered-prefix", "sha-mbles-1"] {
+            let data = std.sys.Fs.read("testdata/$name.bin")?
+            assert data.len() == (if name == "shattered-prefix" { 320u64 } else { 640u64 })
+            for split in 0..=data.len() {
+                assert checked_parts(data[..split], data[split..]).is_none()
+            }
+            let h = CheckedSha1 {}
+            dc_update(mut h, data)
+            dc_update(mut h, "ignored after rejection")
+            assert dc_finish(move h).is_none()
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn check_wide(parts: [[u8]; 8]) -> bool {
+    let states = fresh_streams()
+    dc_wide(mut states, parts)
+}
+
+test "each independent stream agrees across vector, scalar and padding boundaries" {
+    let data = [0u8; 4096]
+    let word = 117u32
+    for i in 0..data.len() {
+        word = word.wrapping_mul(1664525).wrapping_add(1013904223)
+        data[i] = (word >> 24).to_u8()
+    }
+    let parts: [[u8]; 8] = [""; 8]
+    for n in 0..128 {
+        let states = fresh_streams()
+        for i in 0..8 {
+            let start = i * 173
+            dc_update(mut states[i], data[start..start + 64 * i])
+            parts[i] = data[start + 64 * i..start + 64 * i + 1024]
+        }
+        assert dc_wide(mut states, parts)
+        for i in 0..8 {
+            let start = i * 173
+            let tail = start + 64 * i + 1024
+            dc_update(mut states[i], data[tail..tail + n])
+            let state = std.mem.replace(mut states[i], CheckedSha1 {})
+            assert dc_finish(move state) == .Some(std.crypto.sha1(data[start..tail + n]))
+        }
+    }
+    assert check_wide(parts)
+    parts[7] = data[..63]
+    assert !check_wide(parts)
+}
+
+test "the checked parallel path refuses published Git samples in every lane" {
+    provide { std.sys.SystemFs } {
+        for name in ["shattered-prefix", "sha-mbles-1"] {
+            let sample = std.sys.Fs.read("testdata/$name.bin")?
+            let clean = [0u8; 640]
+            for lane in 0..8 {
+                let parts: [[u8]; 8] = [clean[..sample.len()]; 8]
+                assert check_wide(parts)
+                parts[lane] = sample.view_of()
+                assert !check_wide(parts)
+            }
+        }
+    }
+}
+
+test "a failed accelerator cannot commit partial state" {
+    let states = fresh_streams()
+    let data = [0u8; 64]
+    let parts: [[u8]; 8] = [data[..]; 8]
+    assert !accelerated(mut states, parts, |mut words: [u32; 40]| -> bool {
+        words[39] = 0
+        false
+    })
+    for i in 0..8 {
+        let state = std.mem.replace(mut states[i], CheckedSha1.new())
+        assert !state.is_rejected() && state.length == 0
+        assert dc_finish(move state) == .Some(std.crypto.sha1(""))
+    }
+}
+
+test "checked streams match Git IDs across consecutive blocks and uneven updates" {
+    let data = [0u8; 8192]
+    let word = 37u32
+    for i in 0..data.len() {
+        word = word.wrapping_mul(1664525).wrapping_add(1013904223)
+        data[i] = (word >> 24).to_u8()
+    }
+    for n in [511u64, 512, 513, 567, 568, 575, 576, 639, 640, 1024, 8192] {
+        let expected = std.crypto.sha1(data[..n])
+        assert checked_parts(data[..n], "") == .Some(expected)
+        for split in [0u64, 1, 63, 64, 511, 512, 513, 1023, 1024, n] {
+            if split <= n { assert checked_parts(data[..split], data[split..n]) == .Some(expected) }
+        }
+    }
+    if consecutive_blocks() {
+        let h = CheckedSha1.new()
+        dc_update(mut h, data)
+        assert dc_finish(move h) == .Some(std.crypto.sha1(data))
+    }
+}

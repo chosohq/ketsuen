@@ -1,0 +1,91 @@
+namespace ketsuen.tools
+
+priv fn revision_group(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dest = "${repo.base}/older"
+    std.sys.Fs.create_dir("$src/pair")?
+    std.sys.write_text("$src/pair/first", "target")?
+    std.sys.write_text("$src/pair/second", "stable")?
+    commit(repo, "two target files")?
+    std.sys.write_text("$src/pair/first", "donor!")?
+    commit(repo, "one changed sibling")?
+    std.sys.write_text("$src/pair/first", "local!")?
+    let original = std.sys.Fs.read("$src/.git/index")?
+    let out = cli(repo, ["add", "--detach", "../older", "HEAD~1"])?
+    require(out.stderr.contains("\"tracked\":1,") && out.stderr.contains("\"batched\":1,")
+        && out.stderr.contains("\"stat_cache\":true"), "changed sibling was not discarded: ${out.stderr}")?
+    require(std.sys.Fs.read_text("$dest/pair/first")? == "target" && std.sys.Fs.read_text("$dest/pair/second")? == "stable",
+        "wrong cross-revision bytes")?
+    require(std.sys.Fs.read_text("$src/pair/first")? == "local!" && std.sys.Fs.read("$src/.git/index")? == original,
+        "cross-revision checkout changed donor")?
+    require(git(repo, dest, ["status", "--porcelain"])?.is_empty()
+        && git(repo, dest, ["write-tree"])? == git(repo, src, ["rev-parse", "HEAD~1^{tree}"])?, "wrong older tree")?
+    let _ = cli(repo, ["remove", "../older"])?
+}
+
+priv fn refs_checkout(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dest = "${repo.base}/refs-check"
+    let data = std.text.repeat("abcd", 262144)
+    let partial = "${data}${data[..65001]}"
+    std.sys.write_text("$src/aligned", data)?
+    std.sys.write_text("$src/partial", partial)?
+    std.sys.write_text("$src/tiny", "keep")?
+    std.sys.write_text("$src/.gitignore", "local\n")?
+    std.sys.write_text("$src/.worktreeinclude", "local\n")?
+    commit(repo, "aligned and partial extents")?
+    std.sys.write_text("$src/local", partial)?
+    let diagnosis = cli(repo, ["doctor", "--json"])?
+    std.sys.Stdio.write_out(diagnosis.stdout)?
+    require(diagnosis.stdout.contains("\"clone\":true"), "ReFS block clone probe failed")?
+    let result = cli(repo, ["add", "--detach", "../refs-check", "HEAD"])?
+    std.sys.Stdio.write_out(result.stderr)?
+    require(result.stderr.contains("\"tracked\":2,") && result.stderr.contains("\"included\":1,\"copied\":0")
+        && !result.stderr.contains("falling back"), "ReFS staging failed")?
+    require(std.sys.Fs.read_text("$dest/aligned")? == data && std.sys.Fs.read_text("$dest/partial")? == partial
+        && std.sys.Fs.read_text("$dest/local")? == partial && std.sys.Fs.read_text("$dest/tiny")? == "keep", "wrong ReFS bytes")?
+    require(git(repo, dest, ["status", "--porcelain"])?.is_empty(), "dirty ReFS checkout")?
+    for name in ["partial", "local"] {
+        overwrite("$dest/$name", "edit")?
+        require(std.sys.Fs.read_text("$src/$name")? == partial, "shared writes to $name")?
+    }
+    let _ = cli(repo, ["include", "../refs-check"])?
+    require(std.sys.Fs.read_text("$dest/local")?.starts_with("edit"), "include overwrote existing file")?
+    let _ = cli(repo, ["remove", "--force", "../refs-check"])?
+}
+
+priv fn apple_metadata(repo: Fixture)
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let src = repo.source
+    let dest = "${repo.base}/metadata"
+    let dir = "$src/files/deep"
+    let file = "$dir/日本語-1"
+    std.sys.write_text("$src/.git/info/exclude", "ignored\n")?
+    std.sys.write_text("$src/.worktreeinclude", "ignored\n")?
+    std.sys.write_text("$src/ignored", "included")?
+    let _ = success(invoke(repo, src, "/usr/bin/xattr", ["-w", "com.example.extra", "x", dir.clone(), "$src/files-a/日本語-1"])?)?
+    let _ = success(invoke(repo, src, "/usr/bin/chflags", ["uchg", file.clone(), "ignored"])?)?
+    defer { let _ = try invoke(repo, src, "/usr/bin/chflags", ["nouchg", file.clone(), "ignored"]) }
+    let _ = success(invoke(repo, src, "/bin/chmod", ["555", dir.clone()])?)?
+    defer { let _ = try invoke(repo, src, "/bin/chmod", ["700", dir.clone()]) }
+    let _ = cli(repo, ["add", "--detach", "../metadata", "HEAD"])?
+    let _ = git(repo, src, ["worktree", "add", "--detach", "../native", "HEAD"])?
+    let native = "${repo.base}/native"
+    for name in ["files/deep", "files/deep/日本語-1", "files-a/日本語-1", "files-a/日本語-2"] {
+        let mode = std.sys.Fs.lstat("$dest/$name")?.mode
+        require(mode == std.sys.Fs.lstat("$native/$name")?.mode, "wrong checkout permissions: $name")?
+        let attrs = success(invoke(repo, dest, "/usr/bin/xattr", [name.clone()])?)?
+        require(!attrs.stdout.contains("com.example.extra"), "inherited directory or file attributes")?
+    }
+    let flags = success(invoke(repo, dest, "/usr/bin/stat", ["-f", "%f", "files/deep/日本語-1"])?)?
+    require(flags.stdout.trim() == "0", "inherited file flags")?
+    let original = success(invoke(repo, src, "/usr/bin/stat", ["-f", "%f", file.clone()])?)?
+    require(original.stdout.trim() == "2" && std.sys.Fs.lstat(dir)?.mode & 511 == 365, "changed original metadata")?
+    require(std.sys.Fs.read_text("$dest/ignored")? == "included", "immutable include lost")?
+    require(git(repo, dest, ["status", "--porcelain", "--ignored"])?.trim() == "!! ignored", "incomplete cleanup")?
+    let _ = cli(repo, ["remove", "../metadata"])?
+    let _ = cli(repo, ["remove", "../native"])?
+    std.sys.Stdio.write_out("APFS: modes, flags, directory and file xattrs, clean removal passed\n")?
+}
